@@ -2,7 +2,7 @@ import base64
 import json
 import os
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.error import URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
@@ -236,11 +236,6 @@ def parse_month_key(m_str: str) -> tuple:
 
 
 def compact_monthly_history(history_list: list) -> list:
-    """
-    - 가로축 월별 Trend를 삭제하지 않고 계속 누적하되,
-    - 1년이 넘어가면(최근 12개월 창을 벗어난 과거 연도) 해당 연도의 마지막 월만 남기고 나머지 월은 삭제.
-    - 저장 포맷은 기존 'YY/MM' 구조를 그대로 유지하면서 연도 압축 여부 플래그/정렬을 보장.
-    """
     if not history_list:
         return []
 
@@ -259,11 +254,10 @@ def compact_monthly_history(history_list: list) -> list:
         return history_list
 
     sorted_keys = sorted(parsed_map.keys())
-    # 기준점: 현재 날짜와 기록된 최신 날짜 중 더 큰 값 기준으로 최근 12개월(1년 이내) 산정
     now = datetime.now()
     latest_y, latest_m = max(sorted_keys[-1], (now.year, now.month))
     latest_abs_month = latest_y * 12 + latest_m
-    cutoff_abs_month = latest_abs_month - 11  # 최근 12개월 이내 시작점
+    cutoff_abs_month = latest_abs_month - 11
 
     recent_items = []
     older_by_year = {}
@@ -274,7 +268,6 @@ def compact_monthly_history(history_list: list) -> list:
         if abs_m >= cutoff_abs_month:
             recent_items.append(rec)
         else:
-            # 1년이 넘어간 연도는 오름차순 순회로 해당 연도의 가장 마지막 월만 남김
             older_by_year[ym[0]] = rec
 
     compacted = []
@@ -295,11 +288,6 @@ def compact_monthly_history(history_list: list) -> list:
 
 
 def build_asset_trend_series(history_list: list) -> tuple:
-    """
-    차트 표시용 X축 라벨 생성:
-    - 1년 초과 과거 연도: 월을 제외한 연도만 표기 (예: '2025년' 또는 '25년')
-    - 1년 이내: 년과 월을 함께 표기 (예: '26/12')
-    """
     compacted = compact_monthly_history(history_list)
     if not compacted:
         return [], [], []
@@ -321,9 +309,9 @@ def build_asset_trend_series(history_list: list) -> tuple:
     for (yr, mo), val_eok, orig_m in parsed_items:
         abs_m = yr * 12 + mo
         if abs_m < cutoff_abs_month:
-            label = f"{yr}년"  # 1년 초과: 월 제외 년만 표기
+            label = f"{yr}년"
         else:
-            label = f"{yr % 100:02d}/{mo:02d}"  # 1년 이내: 년과 월 함께 표기
+            label = f"{yr % 100:02d}/{mo:02d}"
         x_labels.append(label)
         y_vals.append(val_eok)
         text_vals.append(f"{val_eok:.2f}억")
@@ -510,24 +498,41 @@ def fetch_stock_price(ticker: str, fallback_price: float) -> tuple:
     return float(fallback_price), "저장 단가"
 
 
+def estimate_payment_date_from_ex(ex_date_str: str, is_kr: bool) -> str:
+    """배당락일(YYYY-MM-DD) 기준으로 실제 배당 수령일(US: 락일+약 7~14일, KR: 락일+약 30일) 계산"""
+    try:
+        dt = datetime.strptime(ex_date_str[:10], "%Y-%m-%d")
+        offset_days = 30 if is_kr else 10
+        pay_dt = dt + timedelta(days=offset_days)
+        # 주말인 경우 다음 영업일(월요일)로 보정
+        if pay_dt.weekday() == 5:
+            pay_dt += timedelta(days=2)
+        elif pay_dt.weekday() == 6:
+            pay_dt += timedelta(days=1)
+        return pay_dt.strftime("%Y-%m-%d")
+    except Exception:
+        return "-"
+
+
 def fetch_official_dividend_history(ticker: str) -> dict:
     """
     Yahoo Finance 공식 공시 배당 이벤트(events=div) 및 배당일(calendarEvents) 자동 Tracking:
     - 배당락일(ex_div_date): 공식 배당 이벤트 기준일 (YYYY-MM-DD)
-    - 배당지급일(pay_date): 공식 발표된 차기/최근 지급일 (YYYY-MM-DD, 미공시 시 '공시 대기/락일+약2주')
-    - 1주당 배당금(dps): 회차별 공식 지급 DPS 및 분기/회차 라벨
+    - 가장 최근 실제 배당 수령일(last_received_pay_date): 오늘 날짜 기준 이미 지급 완료된 가장 최근 배당일 기록
+    - 1주당 배당금(dps): 회차별 공식 지급 DPS
     """
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
         "Accept": "application/json",
     }
+    is_kr = ticker.upper().endswith(".KS") or ticker.upper().endswith(".KQ")
     events_list = []
     upcoming_ex_date = ""
-    upcoming_pay_date = ""
+    official_pay_date = ""
 
-    # 1) 과거~최신 공식 배당락일 및 1주당 배당금(DPS) 이력 조회 (최근 5년)
+    # 1) 과거~최신 공식 배당락일 및 1주당 배당금(DPS) 이력 조회 (최근 6년)
     try:
-        chart_url = f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(ticker)}?range=5y&interval=1mo&events=div"
+        chart_url = f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(ticker)}?range=6y&interval=1mo&events=div"
         req = Request(chart_url, headers=headers)
         with urlopen(req, timeout=6) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
@@ -547,13 +552,13 @@ def fetch_official_dividend_history(ticker: str) -> dict:
                     "month": dt.month,
                     "quarter": f"{dt.year}-Q{q_num}",
                     "ex_div_date": ex_str,
-                    "pay_date": "-",
+                    "pay_date": estimate_payment_date_from_ex(ex_str, is_kr),
                     "dps": round(amt, 6),
                 })
     except Exception:
         pass
 
-    # 2) 공식 발표된 배당지급일(Payment Date) 및 예정 배당락일 조회
+    # 2) 공식 발표된 배당지급일(Payment Date) 조회
     try:
         summary_url = f"https://query2.finance.yahoo.com/v10/finance/quoteSummary/{quote(ticker)}?modules=calendarEvents,summaryDetail"
         req2 = Request(summary_url, headers=headers)
@@ -566,27 +571,55 @@ def fetch_official_dividend_history(ticker: str) -> dict:
             if ex_raw:
                 upcoming_ex_date = str(ex_raw)[:10]
             if pay_raw:
-                upcoming_pay_date = str(pay_raw)[:10]
+                official_pay_date = str(pay_raw)[:10]
     except Exception:
         pass
 
     events_list.sort(key=lambda x: x["ts"])
 
-    # 배당지급일이 공시된 경우 해당 배당락일(또는 가장 최근 회차)에 자동 매핑
-    if events_list and upcoming_pay_date:
+    # 공식 지급일이 존재하면 가장 가까운 배당락일 회차에 공식 지급일 매핑
+    if events_list and official_pay_date:
         matched = False
         for ev in events_list:
             if upcoming_ex_date and ev["ex_div_date"] == upcoming_ex_date:
-                ev["pay_date"] = upcoming_pay_date
+                ev["pay_date"] = official_pay_date
                 matched = True
         if not matched:
-            events_list[-1]["pay_date"] = upcoming_pay_date
+            events_list[-1]["pay_date"] = official_pay_date
+
+    # 오늘(현재 날짜) 기준으로 "가장 최근에 실제 배당을 받았던 날" 산출
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    last_received_pay_date = "-"
+    last_received_ex_date = "-"
+    last_received_dps = None
+
+    if official_pay_date and official_pay_date <= today_str:
+        last_received_pay_date = official_pay_date
+    for ev in reversed(events_list):
+        p_dt = ev.get("pay_date", "-")
+        if p_dt != "-" and p_dt <= today_str:
+            if last_received_pay_date == "-" or p_dt >= last_received_pay_date:
+                last_received_pay_date = p_dt
+            last_received_ex_date = ev["ex_div_date"]
+            last_received_dps = ev["dps"]
+            break
+
+    # 만약 모든 이벤트의 추정 지급일이 오늘 이후라면 가장 최근 과거 배당락일 기준으로 산출
+    if last_received_pay_date == "-" and events_list:
+        past_evs = [e for e in events_list if e["ex_div_date"] <= today_str]
+        target_ev = past_evs[-1] if past_evs else events_list[-1]
+        last_received_ex_date = target_ev["ex_div_date"]
+        last_received_pay_date = target_ev["pay_date"]
+        last_received_dps = target_ev["dps"]
 
     return {
         "ticker": ticker,
         "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
         "upcoming_ex_date": upcoming_ex_date,
-        "upcoming_pay_date": upcoming_pay_date,
+        "upcoming_pay_date": official_pay_date,
+        "last_received_ex_date": last_received_ex_date,
+        "last_received_pay_date": last_received_pay_date,
+        "last_received_dps": last_received_dps,
         "history": events_list,
     }
 
@@ -732,6 +765,27 @@ def calculate_portfolio(data: dict, fx_rate: float) -> dict:
     }
 
 
+def get_top5_stocks_by_weight(data: dict, fx_rate: float) -> list:
+    """주식 평가금액(원화환산액) 비중이 가장 높은 상위 5개 종목 반환"""
+    enriched = []
+    for s in data.get("stocks", []):
+        shares = float(s.get("shares", 0))
+        price = float(s.get("price", 0))
+        curr = s.get("currency", "USD").upper()
+        krw_val = round(shares * price * fx_rate) if curr == "USD" else round(shares * price)
+        enriched.append((krw_val, s))
+    enriched.sort(key=lambda x: x[0], reverse=True)
+    return [item[1] for item in enriched[:5]]
+
+
+def format_dps_value(val: float, currency: str) -> str:
+    if val is None or val <= 0:
+        return "-"
+    if currency.upper() == "USD":
+        return f"${val:,.4f}"
+    return f"{val:,.0f}원"
+
+
 # ================= 메인 UI =================
 load_portfolio_state()
 data = st.session_state["portfolio_data"]
@@ -860,7 +914,6 @@ with tab_dash:
         df_st["원화환산액"] = df_st["원화환산액"].map(lambda x: f"{x:,}원")
         st.dataframe(df_st, use_container_width=True, hide_index=True)
 
-    # --- 전체 자산 월별 Trend (가로축 누적 + 1년 초과 시 마지막 월만 남기고 년도 표기, 1년 이내 년/월 표기) ---
     x_trend_labels, y_trend_vals, text_trend_vals = build_asset_trend_series(data.get("monthly_history", []))
     st.subheader("전체 자산 누적 Trend (1년 이내: 년/월 · 1년 초과: 연도 압축)")
     fig_bar = go.Figure(
@@ -909,166 +962,172 @@ with tab_dash:
     )
     st.plotly_chart(fig_div, use_container_width=True)
 
-# ================= 신규 추가 탭: 공식 배당 일정 & 성장 분석 =================
+# ================= 배당 일정 & 성장 분석 (핵심 TOP 5 종목 중심) =================
 with tab_div:
     col_d1, col_d2 = st.columns([3, 1.3])
     with col_d1:
-        st.subheader("💰 종목별 공식 배당락일 · 배당일 · 1주당 배당금 자동 Tracking")
-        st.caption("공식 공시 데이터(Yahoo Finance)를 자동 추적하여 배당락일, 배당일, 1주당 배당금 및 증감 추이를 기록합니다.")
+        st.subheader("💰 핵심 보유 TOP 5 배당 일정 · 1주당 배당금 성장 Tracking")
+        st.caption("주식 평가금액 비중 상위 5개 종목을 기준으로 공식 배당락일, 최근 배당수령일, 1주당 배당금 추이를 자동 추적합니다.")
     with col_d2:
         if st.button("📡 공식 배당 기록 자동 수집 실행", use_container_width=True, type="primary"):
-            with st.spinner("보유 종목 전체의 공식 배당 공시 기록 수집 중..."):
+            with st.spinner("보유 종목의 공식 배당 공시 기록 수집 중..."):
                 ok_c, tot_c = sync_all_official_dividends(data)
                 msg = persist_portfolio_state(data)
                 st.success(f"{ok_c}/{tot_c}개 종목 배당 이력 동기화 완료 ({msg})")
                 st.rerun()
 
     div_tracking = data.get("dividend_tracking", {})
-    stocks_list = data.get("stocks", [])
+    top5_stocks = get_top5_stocks_by_weight(data, fx_rate)
 
     if not div_tracking:
-        st.info("아직 수집된 공식 배당 기록이 없습니다. 우측 상단 **'📡 공식 배당 기록 자동 수집 실행'** 버튼을 누르면 보유 종목의 배당락일·배당일·1주당 배당금이 자동으로 채워집니다.")
+        st.info("아직 수집된 공식 배당 기록이 없습니다. 우측 상단 **'📡 공식 배당 기록 자동 수집 실행'** 버튼을 누르면 상위 5개 종목의 배당락일·최근 배당일·1주당 배당금이 자동으로 채워집니다.")
     else:
+        today_str = datetime.now().strftime("%Y-%m-%d")
         latest_summary_rows = []
-        all_qoq_rows = []
-        annual_rows = []
+        top5_histories = {}
 
-        for s in stocks_list:
+        for s in top5_stocks:
             ticker = s.get("ticker", "")
             name = s.get("name", ticker)
             shares = float(s.get("shares", 0))
             curr = s.get("currency", "USD").upper()
             fx_mult = fx_rate if curr == "USD" else 1.0
+            is_kr = curr == "KRW"
 
             t_info = div_tracking.get(ticker)
             if not t_info or not t_info.get("history"):
                 continue
 
             hist = sorted(t_info["history"], key=lambda x: x["ts"])
+            top5_histories[name] = {"currency": curr, "history": hist}
 
-            # 최근 8회차(약 2년 분기) 기준으로 직전 회차 대비 증감률(%) 계산
-            for idx, item in enumerate(hist):
-                dps = float(item["dps"])
-                prev_dps = float(hist[idx - 1]["dps"]) if idx > 0 else None
-                qoq_pct = ((dps - prev_dps) / prev_dps * 100) if (prev_dps and prev_dps > 0) else None
+            # 오늘 기준 가장 최근에 배당을 받았던 날 산출
+            past_evs = [e for e in hist if e["ex_div_date"] <= today_str]
+            recent_ev = past_evs[-1] if past_evs else hist[-1]
 
-                # 월배당 종목(예: 리얼티인컴 O)처럼 같은 분기에 여러 번 지급되는 경우 구분을 위해 월 표기 포함
-                period_lbl = f"{item['year']}-{item['month']:02d}"
-                all_qoq_rows.append({
-                    "종목명": name,
-                    "티커": ticker,
-                    "연도": item["year"],
-                    "지급월": period_lbl,
-                    "배당락일": item["ex_div_date"],
-                    "배당일": item.get("pay_date", "-"),
-                    "통화": curr,
-                    "dps": dps,
-                    "qoq_pct": qoq_pct,
-                })
-                annual_rows.append({
-                    "종목명": name,
-                    "연도": str(item["year"]),
-                    "연간배당금_원": round(dps * shares * fx_mult),
-                })
+            last_ex = recent_ev["ex_div_date"]
+            last_pay = t_info.get("last_received_pay_date") or recent_ev.get("pay_date") or estimate_payment_date_from_ex(last_ex, is_kr)
+            if last_pay == "-" or last_pay > today_str:
+                last_pay = estimate_payment_date_from_ex(last_ex, is_kr)
 
-            last_ev = hist[-1]
-            prev_ev = hist[-2] if len(hist) >= 2 else None
-            last_dps = float(last_ev["dps"])
-            last_qoq = ((last_dps - float(prev_ev["dps"])) / float(prev_ev["dps"]) * 100) if (prev_ev and float(prev_ev["dps"]) > 0) else None
-
-            ex_disp = t_info.get("upcoming_ex_date") or last_ev["ex_div_date"]
-            pay_disp = t_info.get("upcoming_pay_date") or last_ev.get("pay_date", "-")
-            if not pay_disp or pay_disp == "-":
-                pay_disp = "공시 대기 (락일 후 지급)"
-
-            dps_fmt = f"${last_dps:,.4f}" if curr == "USD" else f"{last_dps:,.0f}원"
+            last_dps = float(recent_ev["dps"])
+            dps_fmt = format_dps_value(last_dps, curr)
             est_payout_krw = round(last_dps * shares * fx_mult)
+            weight_pct = (round(shares * float(s["price"]) * fx_mult) / calc["stock_total_krw"] * 100) if calc["stock_total_krw"] else 0.0
 
             latest_summary_rows.append({
                 "종목명": name,
                 "티커": ticker,
-                "최신 배당락일": ex_disp,
-                "배당지급일": pay_disp,
+                "주식비중": f"{weight_pct:.1f}%",
+                "최신 배당락일": last_ex,
+                "최근 배당지급일": last_pay,
                 "1주당 배당금": dps_fmt,
-                "직전 회차 대비": f"{last_qoq:+.2f}%" if last_qoq is not None else "-",
                 "보유수량": f"{shares:g}주",
-                "회차 예상배당금(원)": f"{est_payout_krw:,}원",
+                "회차 배당금(원)": f"{est_payout_krw:,}원",
             })
 
         if latest_summary_rows:
-            st.markdown("#### 1) 종목별 최신 배당락일 · 배당일 · 1주당 배당금 현황")
+            st.markdown("#### 1) 핵심 TOP 5 종목 최신 배당락일 · 최근 배당지급일 · 1주당 배당금")
             st.dataframe(pd.DataFrame(latest_summary_rows), use_container_width=True, hide_index=True)
 
-        # [택일 1: 표(Table)] 이전 분기(직전 회차) 대비 1주당 배당금 상승/하락률(%) 비교표
-        if all_qoq_rows:
+        # 2) 연도별 1주당 배당 총액(>1년) & 월별 1주당 배당금(<=1년) + 종목별 배당 성장 신호등(🔵/🔴)
+        if top5_histories:
             st.divider()
-            st.markdown("#### 2) 이전 분기(직전 회차) 대비 1주당 배당금 증감률(%) 비교표")
-            st.caption("공식 기록된 최근 회차별 1주당 배당금과 직전 회차 대비 증감률(%)을 종목별로 나란히 비교합니다.")
+            st.markdown("#### 2) 1주당 배당금 추이 (1년 초과: 연도별 총액 · 1년 이내: 월별) & 배당 성장 신호등")
+            st.caption("각 종목별로 직전 해 대비 연간 1주당 배당 총액이 증가했으면 🔵(배당 성장), 감소했으면 🔴(배당 감소) 신호등으로 표시합니다.")
 
-            df_qoq_all = pd.DataFrame(all_qoq_rows)
-            # 최근 2년치 회차만 필터링하여 가독성 유지
-            max_yr = df_qoq_all["연도"].max()
-            df_recent_qoq = df_qoq_all[df_qoq_all["연도"] >= max_yr - 1].copy()
+            now = datetime.now()
+            cutoff_abs_month = (now.year * 12 + now.month) - 11  # 최근 12개월 이내 시작점
 
-            def fmt_cell(r):
-                val_s = f"${r['dps']:,.4f}" if r["통화"] == "USD" else f"{r['dps']:,.0f}원"
-                if pd.notna(r["qoq_pct"]):
-                    arrow = "▲" if r["qoq_pct"] > 0 else ("▼" if r["qoq_pct"] < 0 else "-")
-                    return f"{val_s} ({arrow}{abs(r['qoq_pct']):.1f}%)"
-                return f"{val_s} (기준)"
+            # 종목별 연도별 1주당 배당 총액 집계 (신호등 판정용)
+            yearly_dps_by_stock = {}
+            for name, info in top5_histories.items():
+                yr_map = {}
+                for ev in info["history"]:
+                    y = int(ev["year"])
+                    yr_map[y] = yr_map.get(y, 0.0) + float(ev["dps"])
+                yearly_dps_by_stock[name] = yr_map
 
-            df_recent_qoq["표시"] = df_recent_qoq.apply(fmt_cell, axis=1)
-            pivot_tbl = df_recent_qoq.pivot_table(
-                index="지급월",
-                columns="종목명",
-                values="표시",
-                aggfunc="last",
-            ).sort_index(ascending=False)
-            st.dataframe(pivot_tbl, use_container_width=True)
+            # 신호등 요약 행 생성 (가장 최근 완료 연도 vs 직전 연도 비교)
+            all_years = sorted({y for ym in yearly_dps_by_stock.values() for y in ym.keys()})
+            completed_years = [y for y in all_years if y < now.year]
+            cur_yr = now.year
 
-        # [택일 2: 그래프(Chart)] 연간 배당금 상승/하락 비교 그래프
-        if annual_rows:
-            st.divider()
-            st.markdown("#### 3) 연간 배당금 총액 상승/하락 비교 그래프 (현재 보유수량·환율 환산 기준)")
-            st.caption("연도별 공식 1주당 배당금 합계에 현재 보유수량과 환율을 적용하여 연간 배당금 규모와 전년 대비(YoY) 증감률을 비교합니다.")
+            signal_row = {"기간 구분": "🚦 배당 성장 신호등 (전년 대비)"}
+            for name, info in top5_histories.items():
+                ym = yearly_dps_by_stock[name]
+                # 올해(cur_yr) 배당이 이미 직전 연도보다 많거나 같으면 올해 기준, 아니면 직전 완료 연도 기준 비교
+                if cur_yr in ym and (cur_yr - 1) in ym and ym[cur_yr] > ym[cur_yr - 1]:
+                    base_y, prev_y = cur_yr, cur_yr - 1
+                elif len(completed_years) >= 2:
+                    base_y, prev_y = completed_years[-1], completed_years[-2]
+                elif len(all_years) >= 2:
+                    base_y, prev_y = all_years[-1], all_years[-2]
+                else:
+                    base_y, prev_y = None, None
 
-            df_ann = pd.DataFrame(annual_rows)
-            df_ann_grouped = df_ann.groupby(["연도", "종목명"], as_index=False)["연간배당금_원"].sum()
-            df_ann_total = df_ann_grouped.groupby("연도", as_index=False)["연간배당금_원"].sum().sort_values("연도")
-            df_ann_total["yoy_pct"] = df_ann_total["연간배당금_원"].pct_change() * 100
+                if base_y is not None and prev_y in ym and ym[prev_y] > 0:
+                    diff_pct = (ym[base_y] - ym[prev_y]) / ym[prev_y] * 100
+                    if diff_pct > 0.01:
+                        signal_row[name] = f"🔵 성장 (+{diff_pct:.1f}%)"
+                    elif diff_pct < -0.01:
+                        signal_row[name] = f"🔴 감소 ({diff_pct:.1f}%)"
+                    else:
+                        signal_row[name] = "⚪ 유지 (0.0%)"
+                else:
+                    signal_row[name] = "⚪ 데이터 부족"
 
-            fig_ann = go.Figure()
-            for stock_name in df_ann_grouped["종목명"].unique():
-                sub = df_ann_grouped[df_ann_grouped["종목명"] == stock_name]
-                fig_ann.add_trace(
-                    go.Bar(
-                        x=sub["연도"],
-                        y=sub["연간배당금_원"],
-                        name=stock_name,
-                        hovertemplate=f"<b>{stock_name}</b><br>연도: %{{x}}년<br>연간 배당금: %{{y:,.0f}}원<extra></extra>",
+            table_rows = [signal_row]
+
+            # 1) 1년 초과 과거 연도: 연도별 1주당 배당 총액 표기
+            past_years = sorted({
+                int(ev["year"])
+                for info in top5_histories.values()
+                for ev in info["history"]
+                if (int(ev["year"]) * 12 + int(ev["month"])) < cutoff_abs_month
+            })
+
+            for yr in past_years:
+                row_dict = {"기간 구분": f"{yr}년 (연간 총액)"}
+                for name, info in top5_histories.items():
+                    curr = info["currency"]
+                    ym = yearly_dps_by_stock[name]
+                    tot_dps = ym.get(yr, 0.0)
+                    if tot_dps > 0:
+                        val_str = format_dps_value(tot_dps, curr)
+                        prev_tot = ym.get(yr - 1, 0.0)
+                        if prev_tot > 0:
+                            if tot_dps > prev_tot * 1.0001:
+                                val_str = f"🔵 {val_str}"
+                            elif tot_dps < prev_tot * 0.9999:
+                                val_str = f"🔴 {val_str}"
+                        row_dict[name] = val_str
+                    else:
+                        row_dict[name] = "-"
+                table_rows.append(row_dict)
+
+            # 2) 현재부터 1년 이내 단위: 월별(YY/MM) 1주당 배당금 표기
+            recent_ym_set = sorted({
+                (int(ev["year"]), int(ev["month"]))
+                for info in top5_histories.values()
+                for ev in info["history"]
+                if (int(ev["year"]) * 12 + int(ev["month"])) >= cutoff_abs_month
+            })
+
+            for (yr, mo) in recent_ym_set:
+                row_dict = {"기간 구분": f"{yr % 100:02d}/{mo:02d} (월별)"}
+                for name, info in top5_histories.items():
+                    curr = info["currency"]
+                    m_sum = sum(
+                        float(ev["dps"])
+                        for ev in info["history"]
+                        if int(ev["year"]) == yr and int(ev["month"]) == mo
                     )
-                )
+                    row_dict[name] = format_dps_value(m_sum, curr) if m_sum > 0 else "-"
+                table_rows.append(row_dict)
 
-            for _, row in df_ann_total.iterrows():
-                yoy_txt = f" ({row['yoy_pct']:+.1f}%)" if pd.notna(row["yoy_pct"]) else ""
-                fig_ann.add_annotation(
-                    x=row["연도"],
-                    y=row["연간배당금_원"],
-                    text=f"<b>{row['연간배당금_원']/10000:,.0f}만원{yoy_txt}</b>",
-                    showarrow=False,
-                    yshift=14,
-                    font=dict(size=12, color="#1e293b"),
-                )
-
-            max_ann_y = df_ann_total["연간배당금_원"].max() * 1.2 if not df_ann_total.empty else 1000000
-            fig_ann.update_layout(
-                barmode="stack",
-                height=380,
-                xaxis=dict(type="category", title="연도"),
-                yaxis=dict(title="연간 배당금 합계 (원)", tickformat=",", range=[0, max_ann_y]),
-                margin=dict(t=30, b=20, l=20, r=20),
-            )
-            st.plotly_chart(fig_ann, use_container_width=True)
+            df_div_trend = pd.DataFrame(table_rows)
+            st.dataframe(df_div_trend, use_container_width=True, hide_index=True)
 
 with tab_stock:
     st.subheader("기존 보유 종목 수정")
@@ -1278,7 +1337,6 @@ with tab_month:
     st.subheader("📅 월별 전체 자산 & 배당금 스냅샷 저장")
     st.write(f"현재 계산된 전체 자산 합계: **{format_eok_krw(calc['total_asset_krw'])}**")
 
-    # 26/12 ~ 30/12까지 계속 누적 기록 가능하도록 월 선택지 확장
     month_choices = [f"{y % 100:02d}/{m:02d}" for y in range(2026, 2031) for m in range(1, 13) if not (y == 2026 and m < 12)]
     cur_ym_str = f"{datetime.now().year % 100:02d}/{datetime.now().month:02d}"
     default_m_idx = month_choices.index(cur_ym_str) if cur_ym_str in month_choices else 0
