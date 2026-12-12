@@ -499,12 +499,11 @@ def fetch_stock_price(ticker: str, fallback_price: float) -> tuple:
 
 
 def estimate_payment_date_from_ex(ex_date_str: str, is_kr: bool) -> str:
-    """배당락일(YYYY-MM-DD) 기준으로 실제 배당 수령일(US: 락일+약 7~14일, KR: 락일+약 30일) 계산"""
+    """배당락일(YYYY-MM-DD) 기준으로 실제 배당 수령일(US: 락일+약 10일, KR: 락일+약 30일) 계산"""
     try:
         dt = datetime.strptime(ex_date_str[:10], "%Y-%m-%d")
         offset_days = 30 if is_kr else 10
         pay_dt = dt + timedelta(days=offset_days)
-        # 주말인 경우 다음 영업일(월요일)로 보정
         if pay_dt.weekday() == 5:
             pay_dt += timedelta(days=2)
         elif pay_dt.weekday() == 6:
@@ -515,12 +514,6 @@ def estimate_payment_date_from_ex(ex_date_str: str, is_kr: bool) -> str:
 
 
 def fetch_official_dividend_history(ticker: str) -> dict:
-    """
-    Yahoo Finance 공식 공시 배당 이벤트(events=div) 및 배당일(calendarEvents) 자동 Tracking:
-    - 배당락일(ex_div_date): 공식 배당 이벤트 기준일 (YYYY-MM-DD)
-    - 가장 최근 실제 배당 수령일(last_received_pay_date): 오늘 날짜 기준 이미 지급 완료된 가장 최근 배당일 기록
-    - 1주당 배당금(dps): 회차별 공식 지급 DPS
-    """
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
         "Accept": "application/json",
@@ -530,7 +523,6 @@ def fetch_official_dividend_history(ticker: str) -> dict:
     upcoming_ex_date = ""
     official_pay_date = ""
 
-    # 1) 과거~최신 공식 배당락일 및 1주당 배당금(DPS) 이력 조회 (최근 6년)
     try:
         chart_url = f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(ticker)}?range=6y&interval=1mo&events=div"
         req = Request(chart_url, headers=headers)
@@ -558,7 +550,6 @@ def fetch_official_dividend_history(ticker: str) -> dict:
     except Exception:
         pass
 
-    # 2) 공식 발표된 배당지급일(Payment Date) 조회
     try:
         summary_url = f"https://query2.finance.yahoo.com/v10/finance/quoteSummary/{quote(ticker)}?modules=calendarEvents,summaryDetail"
         req2 = Request(summary_url, headers=headers)
@@ -577,7 +568,6 @@ def fetch_official_dividend_history(ticker: str) -> dict:
 
     events_list.sort(key=lambda x: x["ts"])
 
-    # 공식 지급일이 존재하면 가장 가까운 배당락일 회차에 공식 지급일 매핑
     if events_list and official_pay_date:
         matched = False
         for ev in events_list:
@@ -587,7 +577,6 @@ def fetch_official_dividend_history(ticker: str) -> dict:
         if not matched:
             events_list[-1]["pay_date"] = official_pay_date
 
-    # 오늘(현재 날짜) 기준으로 "가장 최근에 실제 배당을 받았던 날" 산출
     today_str = datetime.now().strftime("%Y-%m-%d")
     last_received_pay_date = "-"
     last_received_ex_date = "-"
@@ -604,7 +593,6 @@ def fetch_official_dividend_history(ticker: str) -> dict:
             last_received_dps = ev["dps"]
             break
 
-    # 만약 모든 이벤트의 추정 지급일이 오늘 이후라면 가장 최근 과거 배당락일 기준으로 산출
     if last_received_pay_date == "-" and events_list:
         past_evs = [e for e in events_list if e["ex_div_date"] <= today_str]
         target_ev = past_evs[-1] if past_evs else events_list[-1]
@@ -766,7 +754,6 @@ def calculate_portfolio(data: dict, fx_rate: float) -> dict:
 
 
 def get_top5_stocks_by_weight(data: dict, fx_rate: float) -> list:
-    """주식 평가금액(원화환산액) 비중이 가장 높은 상위 5개 종목 반환"""
     enriched = []
     for s in data.get("stocks", []):
         shares = float(s.get("shares", 0))
@@ -793,7 +780,7 @@ data = st.session_state["portfolio_data"]
 st.markdown(
     """
     <style>
-      .block-container { padding-top: 1.1rem; padding-bottom: 3rem; max-width: 1200px; }
+      .block-container { padding-top: 3.2rem; padding-bottom: 3rem; max-width: 1200px; }
       div[data-testid="stMetric"] {
         background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 12px 14px;
       }
@@ -821,34 +808,31 @@ if app_pw and not st.session_state.get("authenticated", False):
             st.error("비밀번호가 일치하지 않습니다.")
     st.stop()
 
-col_title, col_sync = st.columns([3, 2])
-with col_title:
-    st.title("📊 실시간 자산 관리 대시보드")
-    st.caption(f"동기화 상태: {st.session_state.get('sync_status', '')}")
+st.title("📊 실시간 자산 관리 대시보드")
+st.caption(f"동기화 상태: {st.session_state.get('sync_status', '')}")
 
-with col_sync:
-    b1, b2 = st.columns(2)
-    with b1:
-        if st.button("🔄 실시간 시세·환율·배당 갱신", use_container_width=True, type="primary"):
-            with st.spinner("미국/국내 시세, 환율 및 공식 배당 기록 조회 중..."):
-                new_fx, fx_src = fetch_latest_fx_usd_krw(data["meta"].get("fx_usd_krw", 1325.955))
-                data["meta"]["fx_usd_krw"] = new_fx
-                updated_cnt = 0
-                for s in data.get("stocks", []):
-                    if s.get("ticker"):
-                        p, src = fetch_stock_price(s["ticker"], float(s["price"]))
-                        if src == "실시간 조회":
-                            s["price"] = p
-                            updated_cnt += 1
-                div_ok, div_tot = sync_all_official_dividends(data)
-                msg = persist_portfolio_state(data)
-                st.success(f"환율 {new_fx:,.2f}원 ({fx_src}) / 시세 {updated_cnt}종목 / 배당공시 {div_ok}/{div_tot}종목 갱신 완료 ({msg})")
-                st.rerun()
-    with b2:
-        if st.button("☁️ 클라우드 새로고침", use_container_width=True):
-            if "portfolio_data" in st.session_state:
-                del st.session_state["portfolio_data"]
+b1, b2 = st.columns(2)
+with b1:
+    if st.button("🔄 실시간 시세·환율·배당 갱신", use_container_width=True, type="primary"):
+        with st.spinner("미국/국내 시세, 환율 및 공식 배당 기록 조회 중..."):
+            new_fx, fx_src = fetch_latest_fx_usd_krw(data["meta"].get("fx_usd_krw", 1325.955))
+            data["meta"]["fx_usd_krw"] = new_fx
+            updated_cnt = 0
+            for s in data.get("stocks", []):
+                if s.get("ticker"):
+                    p, src = fetch_stock_price(s["ticker"], float(s["price"]))
+                    if src == "실시간 조회":
+                        s["price"] = p
+                        updated_cnt += 1
+            div_ok, div_tot = sync_all_official_dividends(data)
+            msg = persist_portfolio_state(data)
+            st.success(f"환율 {new_fx:,.2f}원 ({fx_src}) / 시세 {updated_cnt}종목 / 배당공시 {div_ok}/{div_tot}종목 갱신 완료 ({msg})")
             st.rerun()
+with b2:
+    if st.button("☁️ 클라우드 새로고침", use_container_width=True):
+        if "portfolio_data" in st.session_state:
+            del st.session_state["portfolio_data"]
+        st.rerun()
 
 fx_rate = float(data["meta"].get("fx_usd_krw", 1325.955))
 calc = calculate_portfolio(data, fx_rate=fx_rate)
@@ -1001,7 +985,6 @@ with tab_div:
             hist = sorted(t_info["history"], key=lambda x: x["ts"])
             top5_histories[name] = {"currency": curr, "history": hist}
 
-            # 오늘 기준 가장 최근에 배당을 받았던 날 산출
             past_evs = [e for e in hist if e["ex_div_date"] <= today_str]
             recent_ev = past_evs[-1] if past_evs else hist[-1]
 
@@ -1030,16 +1013,14 @@ with tab_div:
             st.markdown("#### 1) 핵심 TOP 5 종목 최신 배당락일 · 최근 배당지급일 · 1주당 배당금")
             st.dataframe(pd.DataFrame(latest_summary_rows), use_container_width=True, hide_index=True)
 
-        # 2) 연도별 1주당 배당 총액(>1년) & 월별 1주당 배당금(<=1년) + 종목별 배당 성장 신호등(🔵/🔴)
         if top5_histories:
             st.divider()
             st.markdown("#### 2) 1주당 배당금 추이 (1년 초과: 연도별 총액 · 1년 이내: 월별) & 배당 성장 신호등")
             st.caption("각 종목별로 직전 해 대비 연간 1주당 배당 총액이 증가했으면 🔵(배당 성장), 감소했으면 🔴(배당 감소) 신호등으로 표시합니다.")
 
             now = datetime.now()
-            cutoff_abs_month = (now.year * 12 + now.month) - 11  # 최근 12개월 이내 시작점
+            cutoff_abs_month = (now.year * 12 + now.month) - 11
 
-            # 종목별 연도별 1주당 배당 총액 집계 (신호등 판정용)
             yearly_dps_by_stock = {}
             for name, info in top5_histories.items():
                 yr_map = {}
@@ -1048,7 +1029,6 @@ with tab_div:
                     yr_map[y] = yr_map.get(y, 0.0) + float(ev["dps"])
                 yearly_dps_by_stock[name] = yr_map
 
-            # 신호등 요약 행 생성 (가장 최근 완료 연도 vs 직전 연도 비교)
             all_years = sorted({y for ym in yearly_dps_by_stock.values() for y in ym.keys()})
             completed_years = [y for y in all_years if y < now.year]
             cur_yr = now.year
@@ -1056,7 +1036,6 @@ with tab_div:
             signal_row = {"기간 구분": "🚦 배당 성장 신호등 (전년 대비)"}
             for name, info in top5_histories.items():
                 ym = yearly_dps_by_stock[name]
-                # 올해(cur_yr) 배당이 이미 직전 연도보다 많거나 같으면 올해 기준, 아니면 직전 완료 연도 기준 비교
                 if cur_yr in ym and (cur_yr - 1) in ym and ym[cur_yr] > ym[cur_yr - 1]:
                     base_y, prev_y = cur_yr, cur_yr - 1
                 elif len(completed_years) >= 2:
@@ -1079,7 +1058,6 @@ with tab_div:
 
             table_rows = [signal_row]
 
-            # 1) 1년 초과 과거 연도: 연도별 1주당 배당 총액 표기
             past_years = sorted({
                 int(ev["year"])
                 for info in top5_histories.values()
@@ -1106,7 +1084,6 @@ with tab_div:
                         row_dict[name] = "-"
                 table_rows.append(row_dict)
 
-            # 2) 현재부터 1년 이내 단위: 월별(YY/MM) 1주당 배당금 표기
             recent_ym_set = sorted({
                 (int(ev["year"]), int(ev["month"]))
                 for info in top5_histories.values()
