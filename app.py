@@ -21,13 +21,6 @@ st.set_page_config(
 
 st.markdown("""
 <style>
-    .metric-card {
-        background-color: #f8fafc;
-        border: 1px solid #e2e8f0;
-        border-radius: 10px;
-        padding: 16px;
-        text-align: center;
-    }
     .stTabs [data-baseweb="tab-list"] {
         gap: 8px;
     }
@@ -63,52 +56,51 @@ if not check_password():
     st.stop()
 
 # ==========================================
-# 3. GitHub 클라우드 데이터 연동 (Private Repo)
+# 3. 기존 portfolio_data.json 스키마 완벽 호환 로드/저장
+#    - meta (baseline_date, baseline_month, fx_usd_krw, notes)
+#    - real_estate (name, value_krw, note)
+#    - cash (name, value_krw, note)
+#    - stocks (ticker, name, market, shares, price, currency, account)
+#    - monthly_history (month: "YY/MM" 또는 "YYYY-MM", total_krw, dividend_krw)
+#    - custom_accounts
+#    - dividend_records (신규 추가: ticker, name, currency, year, quarter, ex_div_date, pay_date, dps)
 # ==========================================
 def get_default_data():
     return {
-        "exchange_rate": 1400.0,
-        "assets": [
-            {"id": "1", "category": "미국주식", "name": "SCHD", "ticker": "SCHD", "currency": "USD", "quantity": 150, "avg_price": 76.5, "current_price": 84.2},
-            {"id": "2", "category": "미국주식", "name": "JEPI", "ticker": "JEPI", "currency": "USD", "quantity": 100, "avg_price": 55.0, "current_price": 58.4},
-            {"id": "3", "category": "국내주식", "name": "맥쿼리인프라", "ticker": "088980.KS", "currency": "KRW", "quantity": 500, "avg_price": 12100, "current_price": 12450},
-            {"id": "4", "category": "예적금/현금", "name": "CMA 파킹통장", "ticker": "-", "currency": "KRW", "quantity": 1, "avg_price": 15000000, "current_price": 15000000},
-        ],
-        "dividend_records": [
-            # 샘플 데이터 (실제 데이터 저장 시 자동 대체됨)
-            {"ticker": "SCHD", "name": "SCHD", "currency": "USD", "year": 2024, "quarter": "2024-Q4", "ex_div_date": "2024-12-11", "pay_date": "2024-12-16", "dps": 0.2645},
-            {"ticker": "SCHD", "name": "SCHD", "currency": "USD", "year": 2025, "quarter": "2025-Q1", "ex_div_date": "2025-03-26", "pay_date": "2025-03-31", "dps": 0.2488},
-            {"ticker": "SCHD", "name": "SCHD", "currency": "USD", "year": 2025, "quarter": "2025-Q2", "ex_div_date": "2025-06-25", "pay_date": "2025-06-30", "dps": 0.2602},
-            {"ticker": "SCHD", "name": "SCHD", "currency": "USD", "year": 2025, "quarter": "2025-Q3", "ex_div_date": "2025-09-24", "pay_date": "2025-09-29", "dps": 0.2680},
-            {"ticker": "SCHD", "name": "SCHD", "currency": "USD", "year": 2025, "quarter": "2025-Q4", "ex_div_date": "2025-12-10", "pay_date": "2025-12-15", "dps": 0.2810},
-            {"ticker": "SCHD", "name": "SCHD", "currency": "USD", "year": 2026, "quarter": "2026-Q1", "ex_div_date": "2026-03-25", "pay_date": "2026-03-30", "dps": 0.2650},
-            {"ticker": "SCHD", "name": "SCHD", "currency": "USD", "year": 2026, "quarter": "2026-Q2", "ex_div_date": "2026-06-24", "pay_date": "2026-06-29", "dps": 0.2790},
-            {"ticker": "SCHD", "name": "SCHD", "currency": "USD", "year": 2026, "quarter": "2026-Q3", "ex_div_date": "2026-09-23", "pay_date": "2026-09-28", "dps": 0.2895},
-            {"ticker": "SCHD", "name": "SCHD", "currency": "USD", "year": 2026, "quarter": "2026-Q4", "ex_div_date": "2026-12-09", "pay_date": "2026-12-14", "dps": 0.3020},
-            {"ticker": "JEPI", "name": "JEPI", "currency": "USD", "year": 2025, "quarter": "2025-Q3", "ex_div_date": "2025-09-02", "pay_date": "2025-09-05", "dps": 1.0500},
-            {"ticker": "JEPI", "name": "JEPI", "currency": "USD", "year": 2025, "quarter": "2025-Q4", "ex_div_date": "2025-12-01", "pay_date": "2025-12-04", "dps": 1.1200},
-            {"ticker": "JEPI", "name": "JEPI", "currency": "USD", "year": 2026, "quarter": "2026-Q1", "ex_div_date": "2026-03-02", "pay_date": "2026-03-05", "dps": 1.0800},
-            {"ticker": "JEPI", "name": "JEPI", "currency": "USD", "year": 2026, "quarter": "2026-Q2", "ex_div_date": "2026-06-01", "pay_date": "2026-06-04", "dps": 1.1500},
-            {"ticker": "JEPI", "name": "JEPI", "currency": "USD", "year": 2026, "quarter": "2026-Q3", "ex_div_date": "2026-09-01", "pay_date": "2026-09-04", "dps": 1.1900},
-            {"ticker": "JEPI", "name": "JEPI", "currency": "USD", "year": 2026, "quarter": "2026-Q4", "ex_div_date": "2026-12-01", "pay_date": "2026-12-04", "dps": 1.2400},
-            {"ticker": "088980.KS", "name": "맥쿼리인프라", "currency": "KRW", "year": 2025, "quarter": "2025-H1", "ex_div_date": "2025-06-27", "pay_date": "2025-08-29", "dps": 380},
-            {"ticker": "088980.KS", "name": "맥쿼리인프라", "currency": "KRW", "year": 2025, "quarter": "2025-H2", "ex_div_date": "2025-12-29", "pay_date": "2026-02-27", "dps": 385},
-            {"ticker": "088980.KS", "name": "맥쿼리인프라", "currency": "KRW", "year": 2026, "quarter": "2026-H1", "ex_div_date": "2026-06-29", "pay_date": "2026-08-31", "dps": 395},
-            {"ticker": "088980.KS", "name": "맥쿼리인프라", "currency": "KRW", "year": 2026, "quarter": "2026-H2", "ex_div_date": "2026-12-29", "pay_date": "2027-02-26", "dps": 405},
-        ],
-        "asset_history": [
-            {"ym": "2024-06", "total_krw": 24000000},
-            {"ym": "2024-12", "total_krw": 28500000},
-            {"ym": "2025-05", "total_krw": 31000000},
-            {"ym": "2025-12", "total_krw": 35200000},
-            {"ym": "2026-02", "total_krw": 36100000},
-            {"ym": "2026-04", "total_krw": 37400000},
-            {"ym": "2026-06", "total_krw": 38900000},
-            {"ym": "2026-08", "total_krw": 40200000},
-            {"ym": "2026-10", "total_krw": 41800000},
-            {"ym": "2026-12", "total_krw": 43650000},
-        ]
+        "meta": {
+            "baseline_date": datetime.now().strftime("%Y-%m-%d"),
+            "baseline_month": datetime.now().strftime("%y/%m"),
+            "fx_usd_krw": 1325.49,
+            "notes": ""
+        },
+        "real_estate": [],
+        "cash": [],
+        "stocks": [],
+        "monthly_history": [],
+        "custom_accounts": [],
+        "dividend_records": []
     }
+
+def normalize_loaded_data(raw_data):
+    default = get_default_data()
+    if not isinstance(raw_data, dict):
+        return default
+
+    # meta 보완
+    meta = raw_data.get("meta", {})
+    if not isinstance(meta, dict):
+        meta = {}
+    for k, v in default["meta"].items():
+        if k not in meta:
+            meta[k] = v
+    raw_data["meta"] = meta
+
+    # 기존 리스트 필드 보존
+    for key in ["real_estate", "cash", "stocks", "monthly_history", "custom_accounts", "dividend_records"]:
+        if key not in raw_data or not isinstance(raw_data[key], list):
+            raw_data[key] = []
+
+    return raw_data
 
 def load_github_data():
     if "github" not in st.secrets:
@@ -125,16 +117,7 @@ def load_github_data():
         if res.status_code == 200:
             content = res.json()
             decoded = base64.b64decode(content["content"]).decode("utf-8")
-            data = json.loads(decoded)
-            # 기존 데이터 구조에 신규 필드가 없으면 안전하게 기본값 보완
-            if "dividend_records" not in data:
-                data["dividend_records"] = []
-            if "asset_history" not in data:
-                data["asset_history"] = []
-            if "exchange_rate" not in data:
-                data["exchange_rate"] = 1400.0
-            if "assets" not in data:
-                data["assets"] = []
+            data = normalize_loaded_data(json.loads(decoded))
             return data, content["sha"], "GitHub 클라우드 동기화 완료"
         elif res.status_code == 404:
             return get_default_data(), None, "신규 데이터 파일 생성 대기"
@@ -158,7 +141,7 @@ def save_github_data(data, sha):
     b64_content = base64.b64encode(json_str.encode("utf-8")).decode("utf-8")
 
     payload = {
-        "message": f"Update portfolio & dividend data ({datetime.now().strftime('%Y-%m-%d %H:%M')})",
+        "message": f"Update portfolio ({datetime.now().strftime('%Y-%m-%d %H:%M')})",
         "content": b64_content,
         "branch": gh.get("branch", "main")
     }
@@ -173,16 +156,36 @@ def save_github_data(data, sha):
         return sha
 
 # ==========================================
-# 4. 자산 Trend 자동 압축(Roll-up) 및 라벨 포맷터
+# 4. 날짜 형식 변환 및 월별 Trend 자동 압축(Roll-up)
+#    - 기존 "26/12" (YY/MM) 및 "2026-12" (YYYY-MM) 형식 모두 자동 인식
 #    - 1년(12개월) 이내: 'YYYY-MM' (년과 월 함께 표기, 모든 월 유지)
 #    - 1년 초과 과거 연도: 해당 연도의 마지막 월만 남기고 나머지 월 삭제, 'YYYY' (년만 표기)
 # ==========================================
-def compact_and_format_asset_history(history_list, reference_date=None):
+def parse_to_yyyy_mm(m_str):
+    s = str(m_str).strip()
+    if "/" in s:
+        parts = s.split("/")
+        if len(parts) == 2:
+            yy = parts[0].strip()
+            mm = parts[1].strip().zfill(2)
+            yyyy = f"20{yy}" if len(yy) == 2 else yy
+            return f"{yyyy}-{mm}"
+    elif "-" in s:
+        parts = s.split("-")
+        if len(parts) >= 2:
+            yyyy = parts[0].strip()
+            mm = parts[1].strip().zfill(2)
+            return f"{yyyy}-{mm}"
+    elif len(s) == 4 and s.isdigit():
+        return f"{s}-12"
+    return None
+
+def compact_and_format_monthly_history(history_list, reference_date=None):
     """
-    1) history_list 내 동일 ym(YYYY-MM)은 최신 값으로 병합
-    2) 기준일(reference_date)로부터 12개월 이전(1년 초과)에 속하는 과거 연도는
-       각 연도별 가장 마지막 월(예: 12월) 데이터만 남기고 나머지 월 삭제
-    3) 1년 이내 데이터는 'YYYY-MM', 1년 초과 데이터는 'YYYY' 라벨 생성
+    기존 monthly_history ([{"month": "26/12", "total_krw": ..., "dividend_krw": ...}]) 를
+    손실 없이 보존하면서:
+    1) 1년(12개월) 이내 데이터는 월별 유지 및 'YYYY-MM' (년+월) 표기
+    2) 1년 초과 과거 연도는 해당 연도 마지막 월만 남기고 나머지 월 삭제 및 'YYYY' (연도만) 표기
     """
     if not history_list:
         return [], pd.DataFrame()
@@ -190,45 +193,69 @@ def compact_and_format_asset_history(history_list, reference_date=None):
     if reference_date is None:
         reference_date = date.today()
 
-    # 1년(12개월) 경계 기준점 계산 (현재 월 포함 최근 12개월: cutoff_ym 이상)
     cutoff_date = reference_date.replace(day=1) - relativedelta(months=11)
     cutoff_ym = cutoff_date.strftime("%Y-%m")
 
-    # 중복 ym 정리 및 정렬
     ym_map = {}
     for item in history_list:
-        ym = str(item.get("ym", "")).strip()[:7]
-        if len(ym) == 7 and "-" in ym:
-            ym_map[ym] = float(item.get("total_krw", 0))
+        raw_m = item.get("month") or item.get("ym") or ""
+        ym = parse_to_yyyy_mm(raw_m)
+        if ym:
+            ym_map[ym] = {
+                "orig_month": str(raw_m),
+                "ym": ym,
+                "total_krw": float(item.get("total_krw", 0) or 0),
+                "dividend_krw": item.get("dividend_krw", None)
+            }
 
     sorted_yms = sorted(ym_map.keys())
-
-    recent_records = []   # 1년 이내 (월별 유지)
-    older_by_year = {}    # 1년 초과 (연도별 마지막 월만 유지)
+    recent_records = []
+    older_by_year = {}
 
     for ym in sorted_yms:
-        val = ym_map[ym]
+        rec = ym_map[ym]
         if ym >= cutoff_ym:
-            recent_records.append({"ym": ym, "total_krw": val, "label": ym, "period_type": "최근 1년 이내 (월별)"})
+            recent_records.append({
+                "orig_month": rec["orig_month"],
+                "ym": ym,
+                "total_krw": rec["total_krw"],
+                "dividend_krw": rec["dividend_krw"],
+                "label": ym,
+                "period_type": "1년 이내 (월별)"
+            })
         else:
             yr = ym[:4]
-            # sorted_yms 순서대로 순회하므로 마지막에 덮어쓰는 값이 해당 연도의 마지막 월이 됨
-            older_by_year[yr] = {"ym": ym, "total_krw": val, "label": yr, "period_type": "1년 초과 (연말 기준)"}
+            # 연도 오름차순이므로 마지막에 대입되는 값이 해당 연도의 가장 마지막 월이 됨
+            older_by_year[yr] = {
+                "orig_month": rec["orig_month"],
+                "ym": ym,
+                "total_krw": rec["total_krw"],
+                "dividend_krw": rec["dividend_krw"],
+                "label": yr,
+                "period_type": "1년 초과 (연도 압축)"
+            }
 
-    compacted_raw = []
+    compacted_storage = []
     display_rows = []
 
     for yr in sorted(older_by_year.keys()):
-        rec = older_by_year[yr]
-        compacted_raw.append({"ym": rec["ym"], "total_krw": rec["total_krw"]})
-        display_rows.append(rec)
+        r = older_by_year[yr]
+        compacted_storage.append({
+            "month": r["orig_month"],
+            "total_krw": round(r["total_krw"]),
+            "dividend_krw": r["dividend_krw"]
+        })
+        display_rows.append(r)
 
-    for rec in recent_records:
-        compacted_raw.append({"ym": rec["ym"], "total_krw": rec["total_krw"]})
-        display_rows.append(rec)
+    for r in recent_records:
+        compacted_storage.append({
+            "month": r["orig_month"],
+            "total_krw": round(r["total_krw"]),
+            "dividend_krw": r["dividend_krw"]
+        })
+        display_rows.append(r)
 
-    df_display = pd.DataFrame(display_rows)
-    return compacted_raw, df_display
+    return compacted_storage, pd.DataFrame(display_rows)
 
 # ==========================================
 # 5. 세션 상태 초기화
@@ -242,7 +269,7 @@ if "data" not in st.session_state:
 data = st.session_state.data
 
 # ==========================================
-# 6. 사이드바: 환율 & 클라우드 동기화 제어
+# 6. 사이드바: 환율 · 기준일 · 클라우드 저장
 # ==========================================
 with st.sidebar:
     st.header("⚙️ 설정 및 동기화")
@@ -251,25 +278,35 @@ with st.sidebar:
     else:
         st.warning(f"🟡 {st.session_state.sync_status}")
 
+    meta = data.get("meta", {})
+    st.caption(f"기준일: {meta.get('baseline_date', '-')} ({meta.get('baseline_month', '-')})")
+
     new_fx = st.number_input(
         "적용 환율 (USD → KRW)",
         min_value=500.0,
         max_value=3000.0,
-        value=float(data.get("exchange_rate", 1400.0)),
-        step=5.0
+        value=float(meta.get("fx_usd_krw", 1325.49)),
+        step=1.0,
+        format="%.2f"
     )
-    if new_fx != data.get("exchange_rate"):
-        data["exchange_rate"] = new_fx
+    if new_fx != meta.get("fx_usd_krw"):
+        data["meta"]["fx_usd_krw"] = new_fx
+
+    new_note = st.text_area("포트폴리오 메모", value=meta.get("notes", ""), height=80)
+    if new_note != meta.get("notes"):
+        data["meta"]["notes"] = new_note
 
     st.divider()
     if st.button("☁️ 변경사항 GitHub에 저장", type="primary", use_container_width=True):
-        # 저장 전 자산 히스토리 1년 초과 연도 자동 압축 적용
-        compacted_hist, _ = compact_and_format_asset_history(data.get("asset_history", []))
-        data["asset_history"] = compacted_hist
+        # 저장 전 1년 초과 월별 히스토리 자동 압축 적용
+        compacted_hist, _ = compact_and_format_monthly_history(data.get("monthly_history", []))
+        data["monthly_history"] = compacted_hist
+        data["meta"]["baseline_date"] = datetime.now().strftime("%Y-%m-%d")
+        data["meta"]["baseline_month"] = datetime.now().strftime("%y/%m")
         new_sha = save_github_data(data, st.session_state.sha)
         st.session_state.sha = new_sha
         st.session_state.sync_status = "GitHub 클라우드 동기화 완료"
-        st.toast("클라우드에 안전하게 저장되었습니다!", icon="✅")
+        st.toast("비공개 저장소에 안전하게 저장되었습니다!", icon="✅")
         st.rerun()
 
     if st.button("🔄 클라우드에서 다시 불러오기", use_container_width=True):
@@ -280,108 +317,135 @@ with st.sidebar:
         st.rerun()
 
 # ==========================================
-# 7. 핵심 지표 계산
+# 7. 전체 자산 합산 계산 (부동산 + 현금 + 주식)
 # ==========================================
-fx_rate = float(data.get("exchange_rate", 1400.0))
-assets_df = pd.DataFrame(data.get("assets", []))
+fx_rate = float(data["meta"].get("fx_usd_krw", 1325.49))
 
-if not assets_df.empty:
-    assets_df["fx"] = np.where(assets_df["currency"] == "USD", fx_rate, 1.0)
-    assets_df["eval_krw"] = assets_df["quantity"] * assets_df["current_price"] * assets_df["fx"]
-    assets_df["cost_krw"] = assets_df["quantity"] * assets_df["avg_price"] * assets_df["fx"]
-    assets_df["profit_krw"] = assets_df["eval_krw"] - assets_df["cost_krw"]
-    assets_df["return_pct"] = np.where(assets_df["cost_krw"] > 0, (assets_df["profit_krw"] / assets_df["cost_krw"]) * 100, 0.0)
-    total_asset_krw = assets_df["eval_krw"].sum()
-    total_cost_krw = assets_df["cost_krw"].sum()
-    total_profit_krw = total_asset_krw - total_cost_krw
-    total_return_pct = (total_profit_krw / total_cost_krw * 100) if total_cost_krw > 0 else 0.0
+# 1) 부동산
+re_df = pd.DataFrame(data.get("real_estate", []))
+total_re_krw = float(re_df["value_krw"].sum()) if not re_df.empty else 0.0
+
+# 2) 현금성 자산
+cash_df = pd.DataFrame(data.get("cash", []))
+total_cash_krw = float(cash_df["value_krw"].sum()) if not cash_df.empty else 0.0
+
+# 3) 주식 (US / KR)
+stocks_df = pd.DataFrame(data.get("stocks", []))
+if not stocks_df.empty:
+    stocks_df["fx"] = np.where(stocks_df["currency"] == "USD", fx_rate, 1.0)
+    stocks_df["eval_orig"] = stocks_df["shares"] * stocks_df["price"]
+    stocks_df["eval_krw"] = stocks_df["eval_orig"] * stocks_df["fx"]
+    total_stock_krw = float(stocks_df["eval_krw"].sum())
+    us_stock_krw = float(stocks_df[stocks_df["market"] == "US"]["eval_krw"].sum())
+    kr_stock_krw = float(stocks_df[stocks_df["market"] == "KR"]["eval_krw"].sum())
 else:
-    total_asset_krw = total_cost_krw = total_profit_krw = total_return_pct = 0.0
+    total_stock_krw = us_stock_krw = kr_stock_krw = 0.0
 
-# 최근 연도 예상/누적 배당금 계산
-div_records = data.get("dividend_records", [])
-div_df = pd.DataFrame(div_records)
+total_asset_krw = total_re_krw + total_cash_krw + total_stock_krw
+financial_asset_krw = total_cash_krw + total_stock_krw
 
+# 배당 데이터 계산
+div_df = pd.DataFrame(data.get("dividend_records", []))
 latest_annual_div_krw = 0.0
-if not div_df.empty and not assets_df.empty:
+if not div_df.empty and not stocks_df.empty:
     latest_year = div_df["year"].max()
     latest_div = div_df[div_df["year"] == latest_year].copy()
-    qty_map = assets_df.set_index("ticker")["quantity"].to_dict()
-    latest_div["qty"] = latest_div["ticker"].map(qty_map).fillna(0)
+    shares_map = stocks_df.groupby("ticker")["shares"].sum().to_dict()
+    latest_div["shares"] = latest_div["ticker"].map(shares_map).fillna(0)
     latest_div["fx"] = np.where(latest_div["currency"] == "USD", fx_rate, 1.0)
-    latest_div["total_div_krw"] = latest_div["dps"] * latest_div["qty"] * latest_div["fx"]
-    latest_annual_div_krw = latest_div["total_div_krw"].sum()
+    latest_div["total_div_krw"] = latest_div["dps"] * latest_div["shares"] * latest_div["fx"]
+    latest_annual_div_krw = float(latest_div["total_div_krw"].sum())
 
 # ==========================================
-# 8. 상단 KPI 요약 카드
+# 8. 상단 핵심 요약 지표 (KPI)
 # ==========================================
 st.title("📊 나의 자산 & 배당 성장 대시보드")
-col1, col2, col3, col4 = st.columns(4)
-col1.metric("총 평가 자산", f"{total_asset_krw:,.0f} 원")
-col2.metric("총 평가 손익", f"{total_profit_krw:+,.0f} 원", f"{total_return_pct:+.2f}%")
-col3.metric("최근 연도 총 배당금", f"{latest_annual_div_krw:,.0f} 원")
-div_yield_pct = (latest_annual_div_krw / total_asset_krw * 100) if total_asset_krw > 0 else 0.0
-col4.metric("포트폴리오 배당수익률", f"{div_yield_pct:.2f}%")
+if data["meta"].get("notes"):
+    st.caption(f"📝 {data['meta']['notes']}")
+
+k1, k2, k3, k4 = st.columns(4)
+k1.metric("총 순자산 (부동산 포함)", f"{total_asset_krw:,.0f} 원")
+k2.metric("금융 자산 (주식+현금)", f"{financial_asset_krw:,.0f} 원")
+k3.metric("주식 평가액 합계", f"{total_stock_krw:,.0f} 원")
+k4.metric("최근 연도 총 배당금", f"{latest_annual_div_krw:,.0f} 원")
 
 # ==========================================
-# 9. 메인 탭 구성
+# 9. 메인 4개 탭 구성
 # ==========================================
 tab1, tab2, tab3, tab4 = st.tabs([
     "📈 전체 자산 & 월별 Trend",
     "💰 종목별 배당 일정 & 성장 분석",
     "➕ 배당락일·배당금 입력/관리",
-    "🏦 보유 자산 종목 관리"
+    "🏦 보유 자산(주식·부동산·현금) 관리"
 ])
 
 # ------------------------------------------
-# TAB 1: 전체 자산 구성 & 누적 Trend (1년 초과 연도 자동 압축)
+# TAB 1: 전체 자산 구성 & 누적 Trend
 # ------------------------------------------
 with tab1:
-    c_left, c_right = st.columns([1, 1.6])
+    c_left, c_right = st.columns([1, 1.5])
 
     with c_left:
         st.subheader("자산군별 포트폴리오 비중")
-        if not assets_df.empty:
-            cat_df = assets_df.groupby("category", as_index=False)["eval_krw"].sum()
+        cat_rows = []
+        if total_re_krw > 0:
+            cat_rows.append({"자산군": "부동산", "평가액": total_re_krw})
+        if us_stock_krw > 0:
+            cat_rows.append({"자산군": "미국주식", "평가액": us_stock_krw})
+        if kr_stock_krw > 0:
+            cat_rows.append({"자산군": "국내주식", "평가액": kr_stock_krw})
+        if total_cash_krw > 0:
+            cat_rows.append({"자산군": "현금성(CMA)", "평가액": total_cash_krw})
+
+        if cat_rows:
+            cat_df = pd.DataFrame(cat_rows)
             fig_pie = px.pie(
                 cat_df,
-                values="eval_krw",
-                names="category",
+                values="평가액",
+                names="자산군",
                 hole=0.45,
                 color_discrete_sequence=px.colors.qualitative.Set2
             )
             fig_pie.update_traces(textposition="inside", textinfo="percent+label")
-            fig_pie.update_layout(margin=dict(t=20, b=20, l=10, r=10), showlegend=False)
+            fig_pie.update_layout(margin=dict(t=20, b=20, l=10, r=10), showlegend=False, height=340)
             st.plotly_chart(fig_pie, use_container_width=True)
         else:
-            st.info("등록된 자산이 없습니다. '보유 자산 종목 관리' 탭에서 추가해 주세요.")
+            st.info("자산 데이터가 없습니다.")
 
     with c_right:
         st.subheader("전체 자산 누적 Trend")
-        st.caption("• 1년 이내: **년-월(YYYY-MM)** 단위로 월별 변화 표시  |  • 1년 초과 과거 연도: **해당 연도 마지막 월**만 남기고 **연도(YYYY)**로 자동 압축 누적")
+        st.caption("• 1년 이내: **년-월(YYYY-MM)** 월별 표시  |  • 1년 초과 과거 연도: **마지막 월**만 남기고 **연도(YYYY)**로 자동 압축 누적")
 
-        # 현재 월 스냅샷 즉시 기록 버튼
-        snap_col1, snap_col2 = st.columns([2, 1])
-        with snap_col1:
-            target_ym = st.text_input("기록할 기준 년-월 (YYYY-MM)", value=datetime.now().strftime("%Y-%m"), key="snap_ym")
-        with snap_col2:
+        s1, s2 = st.columns([2, 1])
+        with s1:
+            input_ym = st.text_input(
+                "기록할 년-월 (YYYY-MM 또는 YY/MM)",
+                value=datetime.now().strftime("%Y-%m"),
+                key="trend_ym_input"
+            )
+        with s2:
             st.write("")
             st.write("")
-            if st.button("📌 현재 총자산 Trend에 기록", use_container_width=True):
-                if len(target_ym) == 7 and "-" in target_ym:
-                    hist = data.get("asset_history", [])
-                    # 기존 동일 ym 제거 후 갱신
-                    hist = [h for h in hist if h.get("ym") != target_ym]
-                    hist.append({"ym": target_ym, "total_krw": round(total_asset_krw)})
-                    compacted, _ = compact_and_format_asset_history(hist)
-                    data["asset_history"] = compacted
-                    st.success(f"{target_ym} 기준 총자산({total_asset_krw:,.0f}원)이 누적 Trend에 반영되었습니다. 좌측 'GitHub에 저장'을 눌러 확정하세요.")
+            if st.button("📌 현재 총자산 Trend 누적", use_container_width=True):
+                parsed_ym = parse_to_yyyy_mm(input_ym)
+                if parsed_ym:
+                    # 기존 표기 방식(YY/MM)과 호환되도록 저장
+                    short_m = f"{parsed_ym[2:4]}/{parsed_ym[5:7]}"
+                    hist = data.get("monthly_history", [])
+                    hist = [h for h in hist if parse_to_yyyy_mm(h.get("month", "")) != parsed_ym]
+                    hist.append({
+                        "month": short_m,
+                        "total_krw": round(total_asset_krw),
+                        "dividend_krw": round(latest_annual_div_krw) if latest_annual_div_krw > 0 else None
+                    })
+                    compacted, _ = compact_and_format_monthly_history(hist)
+                    data["monthly_history"] = compacted
+                    st.success(f"{parsed_ym} 기준 총자산({total_asset_krw:,.0f}원)이 누적되었습니다. 좌측 'GitHub에 저장'을 눌러 확정하세요.")
                 else:
-                    st.error("형식을 YYYY-MM (예: 2026-12) 형태로 입력해 주세요.")
+                    st.error("날짜 형식을 2026-12 또는 26/12 형태로 입력해 주세요.")
 
-        compacted_hist, df_trend = compact_and_format_asset_history(data.get("asset_history", []))
-        # 세션 데이터도 자동 압축된 상태로 유지
-        data["asset_history"] = compacted_hist
+        compacted_hist, df_trend = compact_and_format_monthly_history(data.get("monthly_history", []))
+        data["monthly_history"] = compacted_hist
 
         if not df_trend.empty:
             fig_trend = go.Figure()
@@ -389,32 +453,57 @@ with tab1:
                 x=df_trend["label"],
                 y=df_trend["total_krw"],
                 mode="lines+markers+text",
-                text=[f"{v/10000:,.0f}만" for v in df_trend["total_krw"]],
+                text=[f"{v/100000000:.2f}억" if v >= 100000000 else f"{v/10000:,.0f}만" for v in df_trend["total_krw"]],
                 textposition="top center",
                 line=dict(color="#2563eb", width=3),
                 marker=dict(size=9, color="#1d4ed8"),
                 hovertemplate="<b>기간: %{x}</b><br>총자산: %{y:,.0f}원<extra></extra>"
             ))
+            y_min = df_trend["total_krw"].min() * 0.92
+            y_max = df_trend["total_krw"].max() * 1.08
             fig_trend.update_layout(
                 xaxis=dict(type="category", title="기간 (1년 초과: 연도 / 1년 이내: 년-월)"),
-                yaxis=dict(title="총 자산 (원)", tickformat=","),
+                yaxis=dict(title="총 자산 (원)", tickformat=",", range=[y_min, y_max]),
                 margin=dict(t=30, b=30, l=20, r=20),
-                height=360
+                height=340
             )
             st.plotly_chart(fig_trend, use_container_width=True)
         else:
-            st.info("기록된 자산 Trend 데이터가 없습니다. 상단 '현재 총자산 Trend에 기록' 버튼을 눌러 첫 기록을 남겨보세요.")
+            st.info("기록된 자산 Trend가 없습니다.")
+
+    st.divider()
+    st.subheader("📋 보유 주식 상세 현황")
+    if not stocks_df.empty:
+        disp_stocks = stocks_df[["market", "name", "ticker", "shares", "price", "currency", "eval_krw", "account"]].copy()
+        disp_stocks = disp_stocks.sort_values(by="eval_krw", ascending=False).rename(columns={
+            "market": "시장",
+            "name": "종목명",
+            "ticker": "티커",
+            "shares": "보유수량",
+            "price": "현재가",
+            "currency": "통화",
+            "eval_krw": "원화 평가액",
+            "account": "보유계좌"
+        })
+        st.dataframe(
+            disp_stocks.style.format({
+                "보유수량": "{:,.2f}",
+                "현재가": "{:,.2f}",
+                "원화 평가액": "{:,.0f} 원"
+            }),
+            use_container_width=True,
+            hide_index=True
+        )
 
 # ------------------------------------------
-# TAB 2: 종목별 배당 일정 & 성장 분석 (택일 최적화)
+# TAB 2: 종목별 배당 일정 & 성장 분석 (표 1개 + 그래프 1개 택일)
 # ------------------------------------------
 with tab2:
     st.subheader("1️⃣ 종목별 최신 배당락일 · 배당일 · 1주당 배당금 현황")
 
     if div_df.empty:
-        st.info("등록된 배당 내역이 없습니다. '배당락일·배당금 입력/관리' 탭에서 종목별 배당 내역을 추가해 주세요.")
+        st.info("아직 등록된 배당 내역이 없습니다. 바로 옆 **'➕ 배당락일·배당금 입력/관리'** 탭에서 보유 종목(SCHD, DGRO, O 등)의 배당락일·배당일·1주당 배당금을 입력해 주세요!")
     else:
-        # 정렬 및 이전 분기(직전 지급 회차) 대비 증감률(%) 계산
         div_sorted = div_df.sort_values(by=["ticker", "ex_div_date", "quarter"]).copy()
         div_sorted["prev_dps"] = div_sorted.groupby("ticker")["dps"].shift(1)
         div_sorted["qoq_pct"] = np.where(
@@ -423,43 +512,41 @@ with tab2:
             np.nan
         )
 
-        # 보유 수량 매핑
-        qty_map = assets_df.set_index("ticker")["quantity"].to_dict() if not assets_df.empty else {}
-        div_sorted["보유수량"] = div_sorted["ticker"].map(qty_map).fillna(0)
-        div_sorted["예상수령액(현지통화)"] = div_sorted["dps"] * div_sorted["보유수량"]
+        shares_map = stocks_df.groupby("ticker")["shares"].sum().to_dict() if not stocks_df.empty else {}
+        div_sorted["보유수량"] = div_sorted["ticker"].map(shares_map).fillna(0)
+        div_sorted["회차수령액"] = div_sorted["dps"] * div_sorted["보유수량"]
 
-        # 최신 회차 요약 표
         latest_per_ticker = div_sorted.groupby("ticker", as_index=False).last()
         summary_table = latest_per_ticker[[
-            "name", "ticker", "quarter", "ex_div_date", "pay_date", "currency", "dps", "qoq_pct", "보유수량", "예상수령액(현지통화)"
+            "name", "ticker", "quarter", "ex_div_date", "pay_date", "currency", "dps", "qoq_pct", "보유수량", "회차수령액"
         ]].rename(columns={
             "name": "종목명",
             "ticker": "티커",
-            "quarter": "최근 기준분기",
+            "quarter": "기준분기",
             "ex_div_date": "배당락일",
             "pay_date": "배당일",
             "currency": "통화",
             "dps": "1주당 배당금",
             "qoq_pct": "직전 분기 대비(%)",
-            "예상수령액(현지통화)": "회차 배당금 합계"
+            "회차수령액": "회차 배당금(세전)"
         })
 
         def color_growth(val):
             if pd.isna(val):
                 return "color: #64748b;"
             elif val > 0:
-                return "color: #dc2626; font-weight: bold;"  # 한국식 상승 빨강
+                return "color: #dc2626; font-weight: bold;"
             elif val < 0:
-                return "color: #2563eb; font-weight: bold;"  # 하락 파랑
+                return "color: #2563eb; font-weight: bold;"
             return "color: #334155;"
 
         st.dataframe(
             summary_table.style
             .format({
                 "1주당 배당금": "{:,.4f}",
-                "직전 분기 대비(%)": lambda x: f"{x:+.2f}%" if pd.notna(x) else "신규(기준)",
+                "직전 분기 대비(%)": lambda x: f"{x:+.2f}%" if pd.notna(x) else "기준회차",
                 "보유수량": "{:,.0f}",
-                "회차 배당금 합계": "{:,.2f}"
+                "회차 배당금(세전)": "{:,.2f}"
             })
             .map(color_growth, subset=["직전 분기 대비(%)"]),
             use_container_width=True,
@@ -468,20 +555,16 @@ with tab2:
 
         st.divider()
 
-        # -------------------------------------------------------
-        # [선택 1: 표(Table)] 분기 대비 1주당 배당금(DPS) 증감률(%) 비교표
-        # 이유: 종목별로 분기별 배당금 액수와 직전 분기 대비(+/- %)를 한눈에 정밀 대조하기에 피벗 비교표가 가장 명확함
-        # -------------------------------------------------------
+        # [택일 1: 표] 분기 대비 1주당 배당금 증감률(%) 비교표
         st.subheader("2️⃣ 분기 대비 1주당 배당금(DPS) 증감 추이 비교표")
-        st.caption("각 종목의 1주당 배당금이 매 분기 꾸준히 성장하는지 하락하는지 직전 분기 대비 증감률(%)과 함께 비교합니다.")
+        st.caption("종목별 1주당 배당금 액수와 직전 분기 대비 증감률(%)을 한눈에 대조하여 배당 성장 여부를 확인합니다.")
 
-        selected_tickers = st.multiselect(
+        selected_names = st.multiselect(
             "비교할 종목 선택",
             options=div_sorted["name"].unique().tolist(),
             default=div_sorted["name"].unique().tolist()
         )
-
-        filtered_div = div_sorted[div_sorted["name"].isin(selected_tickers)].copy()
+        filtered_div = div_sorted[div_sorted["name"].isin(selected_names)].copy()
         if not filtered_div.empty:
             filtered_div["표기값"] = filtered_div.apply(
                 lambda r: f"{r['dps']:,.4f} {r['currency']} ({r['qoq_pct']:+.1f}%)"
@@ -494,12 +577,9 @@ with tab2:
 
         st.divider()
 
-        # -------------------------------------------------------
-        # [선택 2: 그래프(Chart)] 연간 배당금(Annual Dividend) 상승/하락 비교 그래프
-        # 이유: 연도별 총 수령 배당금 규모와 전년 대비(YoY) 성장 폭을 직관적으로 체감하기에 누적 막대 그래프가 가장 효과적임
-        # -------------------------------------------------------
+        # [택일 2: 그래프] 연간 배당금 총액 상승/하락 비교 그래프
         st.subheader("3️⃣ 연간 배당금 총액 상승/하락 비교 그래프 (원화 환산 기준)")
-        st.caption("보유 수량과 적용 환율을 반영한 연도별 종목별 연간 배당금 합계 및 전년 대비(YoY) 증감 추이입니다.")
+        st.caption("연도별 종목별 연간 배당금 합계와 전년 대비(YoY) 증감률을 누적 막대 그래프로 비교합니다.")
 
         annual_df = div_sorted.copy()
         annual_df["fx"] = np.where(annual_df["currency"] == "USD", fx_rate, 1.0)
@@ -518,8 +598,6 @@ with tab2:
             labels={"year": "연도", "annual_krw": "연간 배당금 (원)", "name": "종목명"},
             color_discrete_sequence=px.colors.qualitative.Pastel
         )
-
-        # 막대 상단에 연도별 총합 및 전년 대비 증감률(%) 주석 추가
         for _, row in yr_total_df.iterrows():
             yoy_str = f" ({row['yoy_pct']:+.1f}%)" if pd.notna(row["yoy_pct"]) else ""
             fig_yr.add_annotation(
@@ -530,7 +608,6 @@ with tab2:
                 yshift=14,
                 font=dict(size=12, color="#1e293b")
             )
-
         fig_yr.update_layout(
             xaxis=dict(type="category"),
             yaxis=dict(tickformat=",", range=[0, yr_total_df["annual_krw"].max() * 1.2 if not yr_total_df.empty else 100]),
@@ -540,90 +617,92 @@ with tab2:
         st.plotly_chart(fig_yr, use_container_width=True)
 
 # ------------------------------------------
-# TAB 3: 배당락일·배당일·1주당 배당금 입력 및 수정
+# TAB 3: 배당락일·배당일·1주당 배당금 입력 및 편집
 # ------------------------------------------
 with tab3:
-    st.subheader("➕ 신규 배당 내역 추가 (배당락일 · 배당일 · 1주당 배당금)")
+    st.subheader("➕ 종목별 배당락일 · 배당일 · 1주당 배당금 등록")
 
     with st.form("add_div_form", clear_on_submit=True):
         f1, f2, f3 = st.columns(3)
         with f1:
-            asset_options = {f"{a['name']} ({a['ticker']})": a for a in data.get("assets", [])}
-            selected_label = st.selectbox("종목 선택", options=list(asset_options.keys()) if asset_options else ["직접 입력"])
+            stock_options = {f"{s['name']} ({s['ticker']})": s for s in data.get("stocks", [])}
+            sel_label = st.selectbox("보유 종목 선택", options=list(stock_options.keys()) if stock_options else ["직접 입력"])
             custom_name = st.text_input("종목명 (직접 입력 시)", value="")
-            custom_ticker = st.text_input("티커 (예: SCHD, 088980.KS)", value="")
+            custom_ticker = st.text_input("티커 (직접 입력 시)", value="")
         with f2:
             div_year = st.number_input("귀속 연도", min_value=2020, max_value=2035, value=datetime.now().year, step=1)
-            div_quarter = st.text_input("분기/회차 표기 (예: 2026-Q4 또는 2026-12)", value=f"{datetime.now().year}-Q{(datetime.now().month-1)//3 + 1}")
-            div_currency = st.selectbox("배당 통화", ["USD", "KRW"])
+            div_quarter = st.text_input("분기/회차 표기 (예: 2026-Q4)", value=f"{datetime.now().year}-Q{(datetime.now().month-1)//3 + 1}")
+            default_curr = stock_options[sel_label]["currency"] if sel_label in stock_options else "USD"
+            div_currency = st.selectbox("통화", ["USD", "KRW"], index=0 if default_curr == "USD" else 1)
         with f3:
             ex_date = st.date_input("배당락일 (Ex-Dividend Date)", value=date.today())
-            pay_date = st.date_input("배당지급일 (Payment Date)", value=date.today())
+            pay_date = st.date_input("배당일 (Payment Date)", value=date.today())
             dps_val = st.number_input("1주당 배당금 (DPS)", min_value=0.0, format="%.4f", step=0.01)
 
-        submitted = st.form_submit_button("배당 내역 목록에 추가", type="primary")
-        if submitted:
-            if selected_label in asset_options and not custom_name:
-                target_asset = asset_options[selected_label]
-                t_name = target_asset["name"]
-                t_ticker = target_asset["ticker"]
+        if st.form_submit_button("배당 내역 추가하기", type="primary"):
+            if sel_label in stock_options and not custom_name:
+                target = stock_options[sel_label]
+                t_name, t_ticker, t_curr = target["name"], target["ticker"], target["currency"]
             else:
                 t_name = custom_name.strip() or "기타종목"
                 t_ticker = custom_ticker.strip() or t_name
+                t_curr = div_currency
 
             if dps_val > 0:
                 data["dividend_records"].append({
                     "ticker": t_ticker,
                     "name": t_name,
-                    "currency": div_currency,
+                    "currency": t_curr,
                     "year": int(div_year),
                     "quarter": div_quarter.strip(),
                     "ex_div_date": ex_date.strftime("%Y-%m-%d"),
                     "pay_date": pay_date.strftime("%Y-%m-%d"),
                     "dps": float(dps_val)
                 })
-                st.success(f"[{t_name}] {div_quarter} 배당 내역이 추가되었습니다. 좌측 사이드바의 'GitHub에 저장'을 눌러 클라우드에 반영하세요.")
+                st.success(f"[{t_name}] {div_quarter} 배당 내역이 추가되었습니다. 좌측 'GitHub에 저장'을 눌러 확정하세요.")
                 st.rerun()
             else:
                 st.error("1주당 배당금은 0보다 커야 합니다.")
 
     st.divider()
-    st.subheader("📋 등록된 배당 내역 전체 편집 / 삭제")
+    st.subheader("📋 등록된 배당 내역 수정 / 삭제")
     if data.get("dividend_records"):
         edit_div_df = pd.DataFrame(data["dividend_records"])
-        edited_div = st.data_editor(
-            edit_div_df,
-            num_rows="dynamic",
-            use_container_width=True,
-            key="div_editor"
-        )
+        edited_div = st.data_editor(edit_div_df, num_rows="dynamic", use_container_width=True, key="div_table_editor")
         if st.button("배당 내역 수정사항 반영"):
             data["dividend_records"] = edited_div.dropna(subset=["ticker", "dps"]).to_dict("records")
-            st.success("배당 내역이 업데이트되었습니다. 좌측 'GitHub에 저장' 버튼을 눌러 확정하세요.")
+            st.success("배당 내역이 반영되었습니다. 좌측 'GitHub에 저장' 버튼을 눌러 저장하세요.")
 
 # ------------------------------------------
-# TAB 4: 보유 자산 종목 관리
+# TAB 4: 보유 자산(주식·부동산·현금) 관리
 # ------------------------------------------
 with tab4:
-    st.subheader("🏦 보유 자산 목록 수정 및 추가")
-    st.caption("표를 직접 수정하거나 맨 아래 빈 행을 눌러 새 종목을 추가한 뒤 '자산 목록 반영' 및 좌측 'GitHub에 저장'을 눌러주세요.")
-
-    if data.get("assets"):
-        edit_asset_df = pd.DataFrame(data["assets"])
+    st.subheader("📈 보유 주식 목록 수정 / 추가")
+    if data.get("stocks"):
+        edit_stocks_df = pd.DataFrame(data["stocks"])
     else:
-        edit_asset_df = pd.DataFrame(columns=["id", "category", "name", "ticker", "currency", "quantity", "avg_price", "current_price"])
+        edit_stocks_df = pd.DataFrame(columns=["ticker", "name", "market", "shares", "price", "currency", "account"])
 
-    edited_assets = st.data_editor(
-        edit_asset_df,
-        num_rows="dynamic",
-        use_container_width=True,
-        key="asset_editor"
-    )
-    if st.button("자산 목록 반영", type="primary"):
-        cleaned = edited_assets.dropna(subset=["name"]).fillna({"ticker": "-", "currency": "KRW", "quantity": 0, "avg_price": 0, "current_price": 0})
-        records = cleaned.to_dict("records")
-        for idx, r in enumerate(records):
-            if not r.get("id"):
-                r["id"] = str(idx + 1)
-        data["assets"] = records
-        st.success("보유 자산 목록이 업데이트되었습니다. 좌측 'GitHub에 저장'을 눌러 클라우드에 저장하세요.")
+    edited_stocks = st.data_editor(edit_stocks_df, num_rows="dynamic", use_container_width=True, key="stocks_editor")
+    if st.button("주식 목록 반영", type="primary"):
+        cleaned_s = edited_stocks.dropna(subset=["name", "ticker"]).fillna({"market": "US", "shares": 0, "price": 0, "currency": "USD", "account": "-"})
+        data["stocks"] = cleaned_s.to_dict("records")
+        st.success("주식 목록이 업데이트되었습니다. 좌측 'GitHub에 저장'을 눌러 저장하세요.")
+
+    st.divider()
+    c_re, c_ca = st.columns(2)
+    with c_re:
+        st.subheader("🏠 부동산 자산 수정")
+        edit_re_df = pd.DataFrame(data.get("real_estate", [])) if data.get("real_estate") else pd.DataFrame(columns=["name", "value_krw", "note"])
+        edited_re = st.data_editor(edit_re_df, num_rows="dynamic", use_container_width=True, key="re_editor")
+        if st.button("부동산 내역 반영"):
+            data["real_estate"] = edited_re.dropna(subset=["name"]).fillna({"value_krw": 0, "note": ""}).to_dict("records")
+            st.success("부동산 내역이 반영되었습니다.")
+
+    with c_ca:
+        st.subheader("💵 현금성 자산(CMA 등) 수정")
+        edit_ca_df = pd.DataFrame(data.get("cash", [])) if data.get("cash") else pd.DataFrame(columns=["name", "value_krw", "note"])
+        edited_ca = st.data_editor(edit_ca_df, num_rows="dynamic", use_container_width=True, key="ca_editor")
+        if st.button("현금성 자산 반영"):
+            data["cash"] = edited_ca.dropna(subset=["name"]).fillna({"value_krw": 0, "note": ""}).to_dict("records")
+            st.success("현금성 자산이 반영되었습니다.")
