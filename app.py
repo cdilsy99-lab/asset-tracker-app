@@ -2,6 +2,7 @@ import base64
 import json
 import os
 import re
+import statistics
 import time
 from datetime import datetime, timedelta, timezone
 from urllib.error import HTTPError, URLError
@@ -790,6 +791,81 @@ def estimate_payment_date_from_ex(ex_date_str: str, is_kr: bool) -> str:
         return "-"
 
 
+# --- 정기 배당 vs 특별(비정기) 배당 자동 판별 엔진 ---
+def classify_dividend_events(events_list: list) -> list:
+    """
+    종목의 배당 이력을 분석하여 각 회차가 '정기' 배당인지 '특별' 배당인지 자동 판별.
+    기준:
+      1) 동일 연·월에 2회 이상 배당락이 발생하면, 중앙값에 가까운 회차는 '정기', 추가 회차는 '특별'
+      2) 종목의 정규 배당 월 패턴(2회 이상 반복된 월)에서 벗어나면서 금액이 비정기적인 경우 '특별'
+      3) 인근 회차 중앙값 대비 1.6배(+60%) 이상 일시 급등한 경우 '특별'
+    """
+    if not events_list:
+        return []
+
+    sorted_evs = sorted(events_list, key=lambda x: x.get("ts", 0))
+    n = len(sorted_evs)
+
+    # 1. 정규 배당 월 파악 (전체 이력 중 2회 이상 등장한 월)
+    month_counts = {}
+    for ev in sorted_evs:
+        m = int(ev.get("month", 0))
+        if 1 <= m <= 12:
+            month_counts[m] = month_counts.get(m, 0) + 1
+    regular_months = {m for m, cnt in month_counts.items() if cnt >= 2}
+
+    # 2. 같은 연·월에 중복 배당락이 있는 경우 식별
+    ym_groups = {}
+    for idx, ev in enumerate(sorted_evs):
+        ym = (int(ev.get("year", 0)), int(ev.get("month", 0)))
+        ym_groups.setdefault(ym, []).append(idx)
+
+    duplicate_special_indices = set()
+    for ym, idxs in ym_groups.items():
+        if len(idxs) > 1:
+            # 인근 데이터 기준 중앙값과 가장 가까운 1건만 정기, 나머지는 특별 배당으로 분류
+            all_dps = [float(e.get("dps", 0)) for e in sorted_evs if float(e.get("dps", 0)) > 0]
+            ref_med = statistics.median(all_dps) if all_dps else 0.0
+            best_idx = min(idxs, key=lambda i: abs(float(sorted_evs[i].get("dps", 0)) - ref_med))
+            for i in idxs:
+                if i != best_idx:
+                    duplicate_special_indices.add(i)
+
+    # 3. 각 회차별 판별 수행
+    enriched = []
+    for idx, ev in enumerate(sorted_evs):
+        ev_copy = dict(ev)
+        dps = float(ev_copy.get("dps", 0))
+        mo = int(ev_copy.get("month", 0))
+
+        # 앞뒤 최대 4개 회차(중복 특별 제외)의 중앙값을 기준 정기 배당금으로 산출
+        neighbors = [
+            float(sorted_evs[j].get("dps", 0))
+            for j in range(max(0, idx - 4), min(n, idx + 3))
+            if j != idx and j not in duplicate_special_indices and float(sorted_evs[j].get("dps", 0)) > 0
+        ]
+        local_med = statistics.median(neighbors) if neighbors else dps
+
+        is_special = False
+        reason = "정규 주기 배당"
+
+        if idx in duplicate_special_indices:
+            is_special = True
+            reason = "동일 월 추가 특별배당"
+        elif local_med > 0 and dps >= local_med * 1.60:
+            is_special = True
+            reason = f"평상시 대비 +{((dps / local_med) - 1) * 100:.0f}% 급등(특별배당)"
+        elif len(regular_months) >= 2 and mo not in regular_months and n >= 4:
+            is_special = True
+            reason = f"비정기 월({mo}월) 수시/특별배당"
+
+        ev_copy["div_type"] = "특별" if is_special else "정기"
+        ev_copy["div_reason"] = reason
+        enriched.append(ev_copy)
+
+    return enriched
+
+
 def fetch_official_dividend_history(ticker: str) -> dict:
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
@@ -843,7 +919,7 @@ def fetch_official_dividend_history(ticker: str) -> dict:
     except Exception:
         pass
 
-    events_list.sort(key=lambda x: x["ts"])
+    events_list = classify_dividend_events(events_list)
 
     if events_list and official_pay_date:
         matched = False
@@ -1077,32 +1153,51 @@ def format_dps_value(val: float, currency: str) -> str:
     return f"{val:,.0f}원"
 
 
-def get_ttm_dps_map(data: dict) -> dict:
+def get_ttm_dps_breakdown(data: dict) -> dict:
+    """티커별 최근 12개월(TTM) 총 배당금, 정기 배당금, 특별 배당금 분리 산출"""
     div_tracking = data.get("dividend_tracking", {})
     now = datetime.now()
     cutoff_abs_month = (now.year * 12 + now.month) - 11
-    ttm_dps_map = {}
+    result = {}
+
     for ticker, t_info in div_tracking.items():
-        hist = t_info.get("history", [])
-        ttm_sum = sum(
-            float(ev.get("dps", 0))
-            for ev in hist
+        hist = classify_dividend_events(t_info.get("history", []))
+        recent_evs = [
+            ev for ev in hist
             if (int(ev.get("year", 0)) * 12 + int(ev.get("month", 0))) >= cutoff_abs_month
-        )
-        if ttm_sum <= 0 and hist:
+        ]
+        if not recent_evs and hist:
             prev_yr = now.year - 1
-            ttm_sum = sum(float(ev.get("dps", 0)) for ev in hist if int(ev.get("year", 0)) == prev_yr)
-        ttm_dps_map[ticker] = ttm_sum
-    return ttm_dps_map
+            recent_evs = [ev for ev in hist if int(ev.get("year", 0)) == prev_yr]
+
+        reg_sum = sum(float(ev.get("dps", 0)) for ev in recent_evs if ev.get("div_type") != "특별")
+        spc_sum = sum(float(ev.get("dps", 0)) for ev in recent_evs if ev.get("div_type") == "특별")
+        result[ticker] = {
+            "total": reg_sum + spc_sum,
+            "regular": reg_sum,
+            "special": spc_sum,
+        }
+    return result
 
 
-def compute_current_after_tax_dividend_krw(data: dict, fx_rate: float, isa_tax_free_limit: int = 2_000_000) -> tuple:
+def get_ttm_dps_map(data: dict, regular_only: bool = False) -> dict:
+    bd = get_ttm_dps_breakdown(data)
+    key = "regular" if regular_only else "total"
+    return {tk: info[key] for tk, info in bd.items()}
+
+
+def compute_current_after_tax_dividend_krw(
+    data: dict,
+    fx_rate: float,
+    isa_tax_free_limit: int = 2_000_000,
+    regular_only: bool = False,
+) -> tuple:
     div_tracking = data.get("dividend_tracking", {})
     stocks = data.get("stocks", [])
     if not div_tracking or not stocks:
         return 0, 0
 
-    ttm_dps_map = get_ttm_dps_map(data)
+    ttm_dps_map = get_ttm_dps_map(data, regular_only=regular_only)
     acc_gross = {}
     for s in stocks:
         ticker = (s.get("ticker") or "").strip()
@@ -1157,14 +1252,15 @@ def compute_weighted_dividend_growth_rate(data: dict, fx_rate: float) -> tuple:
     for tk, eval_krw in sorted(val_by_ticker.items(), key=lambda x: x[1], reverse=True):
         if eval_krw <= 0 or tk not in div_tracking:
             continue
-        hist = div_tracking[tk].get("history", [])
+        hist = classify_dividend_events(div_tracking[tk].get("history", []))
         if not hist:
             continue
 
+        # 일회성 특별 배당을 제외한 정기 배당금 기준으로 연간 성장률(CAGR) 계산
         yr_totals = {}
         for ev in hist:
             y = int(ev.get("year", 0))
-            if 0 < y < cur_year:
+            if 0 < y < cur_year and ev.get("div_type") != "특별":
                 yr_totals[y] = yr_totals.get(y, 0.0) + float(ev.get("dps", 0))
 
         valid_years = sorted([y for y, amt in yr_totals.items() if amt > 0])
@@ -1184,7 +1280,7 @@ def compute_weighted_dividend_growth_rate(data: dict, fx_rate: float) -> tuple:
         detail_rows.append({
             "종목명": name_by_ticker.get(tk, tk),
             "티커": tk,
-            "산출기간": f"{start_y}~{end_y}년 ({span}년)",
+            "산출기간(정기배당 기준)": f"{start_y}~{end_y}년 ({span}년)",
             "연평균 배당성장률(CAGR)": f"{cagr_pct:+.2f}%",
             "평가금액(원)": eval_krw,
         })
@@ -1200,11 +1296,11 @@ def compute_weighted_dividend_growth_rate(data: dict, fx_rate: float) -> tuple:
     return max(0.0, min(15.0, weighted_avg)), detail_rows
 
 
-# --- 신규 기능 1: 월별 배당 캘린더 (1월~12월 현금흐름 & 종목 분포) ---
+# --- 월별 배당 캘린더 (정기 배당 vs ⭐ 특별 배당 구분 반영) ---
 def render_monthly_dividend_calendar(data: dict, fx_rate: float) -> None:
     st.divider()
-    st.markdown("#### 4) 📅 월별 배당 캘린더 (1월~12월 세후 현금흐름 & 지급 종목 분포)")
-    st.caption("보유 중인 모든 종목의 최근 12개월 실제 공시 지급일(또는 배당락 기준 지급월)을 바탕으로 1월~12월 어느 달에 얼마의 세후 배당금이 유입되는지 보여줍니다.")
+    st.markdown("#### 4) 📅 월별 배당 캘린더 (정기 배당 vs ⭐ 특별 배당 구분 · 1월~12월)")
+    st.caption("보유 중인 모든 종목의 최근 12개월 공시 배당을 지급 월별로 집계하며, 정규 배당과 일회성 특별 배당(⭐)을 구분해 표시합니다.")
 
     div_tracking = data.get("dividend_tracking", {})
     stocks = data.get("stocks", [])
@@ -1223,14 +1319,16 @@ def render_monthly_dividend_calendar(data: dict, fx_rate: float) -> None:
             return 1.0 - 0.099
         return 1.0 - 0.154
 
-    monthly_totals = {m: 0 for m in range(1, 13)}
+    monthly_reg = {m: 0 for m in range(1, 13)}
+    monthly_spc = {m: 0 for m in range(1, 13)}
     monthly_stock_map = {m: {} for m in range(1, 13)}
+    special_events_log = []
 
     for s in stocks:
         tk = (s.get("ticker") or "").strip()
         if tk not in div_tracking:
             continue
-        hist = div_tracking[tk].get("history", [])
+        hist = classify_dividend_events(div_tracking[tk].get("history", []))
         if not hist:
             continue
 
@@ -1239,6 +1337,7 @@ def render_monthly_dividend_calendar(data: dict, fx_rate: float) -> None:
         fx_mult = fx_rate if curr == "USD" else 1.0
         net_mult = get_net_multiplier(s.get("account", ""))
         name = s.get("name", tk)
+        acc = (s.get("account") or "").strip()
 
         recent_evs = [
             ev for ev in hist
@@ -1259,58 +1358,96 @@ def render_monthly_dividend_calendar(data: dict, fx_rate: float) -> None:
                 pay_month = int(ev.get("month", 1))
 
             net_krw = round(shares * float(ev.get("dps", 0)) * fx_mult * net_mult)
-            if net_krw > 0:
-                monthly_totals[pay_month] += net_krw
-                monthly_stock_map[pay_month][name] = monthly_stock_map[pay_month].get(name, 0) + net_krw
+            if net_krw <= 0:
+                continue
 
-    total_year_net = sum(monthly_totals.values())
+            is_spc = ev.get("div_type") == "특별"
+            if is_spc:
+                monthly_spc[pay_month] += net_krw
+                label_key = f"⭐{name}[특별]"
+                special_events_log.append({
+                    "종목명": name,
+                    "계좌": acc,
+                    "배당락일": ev.get("ex_div_date", "-"),
+                    "지급일": p_dt,
+                    "1주당 배당금": format_dps_value(float(ev.get("dps", 0)), curr),
+                    "세후 수령액": f"{net_krw:,}원",
+                    "판별 사유": ev.get("div_reason", "비정기 특별배당"),
+                })
+            else:
+                monthly_reg[pay_month] += net_krw
+                label_key = name
+
+            monthly_stock_map[pay_month][label_key] = monthly_stock_map[pay_month].get(label_key, 0) + net_krw
+
+    tot_reg_year = sum(monthly_reg.values())
+    tot_spc_year = sum(monthly_spc.values())
+    total_year_net = tot_reg_year + tot_spc_year
+
     if total_year_net <= 0:
         st.info("최근 12개월 내 배당 지급 이력이 확인되지 않았습니다.")
         return
 
-    max_m = max(monthly_totals, key=lambda m: monthly_totals[m])
-    min_m = min(monthly_totals, key=lambda m: monthly_totals[m])
-    active_months = sum(1 for v in monthly_totals.values() if v > 0)
-
     c_m1, c_m2, c_m3 = st.columns(3)
-    c_m1.metric("배당 유입 개월 수", f"연간 {active_months}개월 유입", "월배당주+분기배당주 조합")
-    c_m2.metric("최대 배당 수령월", f"{max_m}월 ({monthly_totals[max_m]:,.0f}원)", f"연간 비중 {monthly_totals[max_m]/total_year_net*100:.1f}%")
-    c_m3.metric("최소 배당 수령월", f"{min_m}월 ({monthly_totals[min_m]:,.0f}원)", f"연간 비중 {monthly_totals[min_m]/total_year_net*100:.1f}%")
+    c_m1.metric(
+        "연간 정기 배당금 (세후)",
+        f"{tot_reg_year:,.0f} 원",
+        f"월 평균 {round(tot_reg_year / 12):,}원 (지속 현금흐름)",
+    )
+    c_m2.metric(
+        "연간 ⭐ 특별 배당금 (세후)",
+        f"{tot_spc_year:,.0f} 원",
+        f"전체 배당 중 {tot_spc_year / total_year_net * 100:.1f}% (일회성/비정기)" if tot_spc_year > 0 else "최근 12개월 특별배당 없음",
+    )
+    active_months = sum(1 for m in range(1, 13) if (monthly_reg[m] + monthly_spc[m]) > 0)
+    c_m3.metric("배당 유입 개월 수", f"연간 {active_months}개월 유입", "월배당주+분기배당주 조합")
 
     months_lbl = [f"{m}월" for m in range(1, 13)]
-    vals_man = [round(monthly_totals[m] / 1e4, 1) for m in range(1, 13)]
+    reg_man = [round(monthly_reg[m] / 1e4, 1) for m in range(1, 13)]
+    spc_man = [round(monthly_spc[m] / 1e4, 1) for m in range(1, 13)]
 
-    fig_cal = go.Figure(
-        data=[
-            go.Bar(
-                x=months_lbl,
-                y=vals_man,
-                marker_color="#0ea5e9",
-                text=[f"{v:,.0f}만" if v > 0 else "0" for v in vals_man],
-                textposition="outside",
-            )
-        ]
-    )
-    y_max_cal = max(vals_man) * 1.18 if vals_man else 100
+    fig_cal = go.Figure()
+    fig_cal.add_trace(go.Bar(
+        x=months_lbl,
+        y=reg_man,
+        name="정기 배당 (만 원)",
+        marker_color="#0ea5e9",
+    ))
+    if tot_spc_year > 0:
+        fig_cal.add_trace(go.Bar(
+            x=months_lbl,
+            y=spc_man,
+            name="⭐ 특별 배당 (만 원)",
+            marker_color="#f59e0b",
+        ))
     fig_cal.update_layout(
+        barmode="stack",
         height=310,
         xaxis=dict(title="지급 월 (1월 ~ 12월)"),
-        yaxis=dict(title="세후 예상 배당금 (만 원)", range=[0, y_max_cal]),
+        yaxis=dict(title="세후 예상 배당금 (만 원)"),
         margin=dict(t=20, b=20, l=20, r=20),
     )
     st.plotly_chart(fig_cal, use_container_width=True)
 
+    if special_events_log:
+        with st.expander(f"⭐ 감지된 특별(비정기) 배당 상세 내역 ({len(special_events_log)}건)", expanded=True):
+            st.dataframe(pd.DataFrame(special_events_log), use_container_width=True, hide_index=True)
+
     cal_rows = []
     for m in range(1, 13):
-        amt = monthly_totals[m]
-        pct = (amt / total_year_net * 100) if total_year_net > 0 else 0.0
+        reg_amt = monthly_reg[m]
+        spc_amt = monthly_spc[m]
+        tot_amt = reg_amt + spc_amt
+        pct = (tot_amt / total_year_net * 100) if total_year_net > 0 else 0.0
         sorted_st = sorted(monthly_stock_map[m].items(), key=lambda x: x[1], reverse=True)
         breakdown = ", ".join([f"{k}({v/1e4:,.1f}만)" for k, v in sorted_st]) if sorted_st else "-"
         cal_rows.append({
             "지급 월": f"{m}월",
-            "세후 예상 배당금(원)": f"{amt:,}원",
+            "정기 배당(세후)": f"{reg_amt:,}원",
+            "⭐ 특별 배당(세후)": f"{spc_amt:,}원" if spc_amt > 0 else "-",
+            "합계(세후)": f"{tot_amt:,}원",
             "연간 비중": f"{pct:.1f}%",
-            "해당 월 지급 종목 내역 (세후)": breakdown,
+            "해당 월 지급 종목 내역": breakdown,
         })
 
     st.dataframe(pd.DataFrame(cal_rows), use_container_width=True, hide_index=True)
@@ -1318,15 +1455,15 @@ def render_monthly_dividend_calendar(data: dict, fx_rate: float) -> None:
 
 def render_dividend_tax_analysis(data: dict, fx_rate: float) -> None:
     st.divider()
-    st.markdown("#### 3) 🧾 계좌별 세후 예상 배당금 및 부부 합산·개인별 종합과세(연 2,000만 원) 한도")
-    st.caption("최근 12개월 공시 배당금(TTM)을 기준으로 계좌 유형별 세율(일반 15.4% · ISA 비과세 초과분 9.9% · 연금/RIA 과세이연 0%)과 본인/배우자별 2,000만 원 한도 소진율을 자동 계산합니다.")
+    st.markdown("#### 3) 🧾 계좌별 세후 예상 배당금 (정기·특별 분리) 및 부부 합산·개인별 종합과세(연 2,000만 원) 한도")
+    st.caption("최근 12개월 공시 배당금(TTM)을 정기 배당과 특별 배당으로 나누어 집계하고, 계좌 유형별 세율 및 본인/배우자별 2,000만 원 한도 소진율을 계산합니다.")
 
     div_tracking = data.get("dividend_tracking", {})
     stocks = data.get("stocks", [])
     if not stocks:
         return
 
-    ttm_dps_map = get_ttm_dps_map(data)
+    ttm_bd = get_ttm_dps_breakdown(data)
 
     def classify_account(acc_name: str):
         acc = str(acc_name).upper()
@@ -1348,8 +1485,11 @@ def render_dividend_tax_analysis(data: dict, fx_rate: float) -> None:
         shares = float(s.get("shares", 0))
         curr = s.get("currency", "USD").upper()
         fx_mult = fx_rate if curr == "USD" else 1.0
-        ttm_dps = ttm_dps_map.get(ticker, 0.0)
-        gross_krw = round(shares * ttm_dps * fx_mult)
+        bd_info = ttm_bd.get(ticker, {"total": 0.0, "regular": 0.0, "special": 0.0})
+
+        reg_krw = round(shares * bd_info["regular"] * fx_mult)
+        spc_krw = round(shares * bd_info["special"] * fx_mult)
+        gross_krw = reg_krw + spc_krw
 
         acc = (s.get("account") or "미지정 계좌").strip()
         owner, tax_type, tax_rate, is_subject = classify_account(acc)
@@ -1359,6 +1499,8 @@ def render_dividend_tax_analysis(data: dict, fx_rate: float) -> None:
             "과세구분": tax_type,
             "적용세율": tax_rate,
             "종합과세합산": is_subject,
+            "정기배당금_원": reg_krw,
+            "특별배당금_원": spc_krw,
             "연간배당금_원": gross_krw,
         })
 
@@ -1377,7 +1519,9 @@ def render_dividend_tax_analysis(data: dict, fx_rate: float) -> None:
         sp_interest = st.number_input("배우자 기타 이자소득 (예·적금 등 / 만 원)", min_value=0, value=0, step=50) * 10_000
 
     acc_summary = (
-        df_calc.groupby(["계좌", "명의", "과세구분", "적용세율", "종합과세합산"], as_index=False)["연간배당금_원"]
+        df_calc.groupby(["계좌", "명의", "과세구분", "적용세율", "종합과세합산"], as_index=False)[
+            ["정기배당금_원", "특별배당금_원", "연간배당금_원"]
+        ]
         .sum()
     )
 
@@ -1395,11 +1539,17 @@ def render_dividend_tax_analysis(data: dict, fx_rate: float) -> None:
     acc_summary["예상세금"] = [r[1] for r in results]
 
     total_gross = acc_summary["연간배당금_원"].sum()
+    total_reg_gross = acc_summary["정기배당금_원"].sum()
+    total_spc_gross = acc_summary["특별배당금_원"].sum()
     total_net = acc_summary["예상세후배당금"].sum()
     total_tax = acc_summary["예상세금"].sum()
 
     k1, k2, k3 = st.columns(3)
-    k1.metric("부부 합산 세전 예상 연배당금", f"{total_gross:,.0f} 원")
+    k1.metric(
+        "부부 합산 세전 예상 연배당금",
+        f"{total_gross:,.0f} 원",
+        f"정기 {total_reg_gross:,.0f}원 + ⭐특별 {total_spc_gross:,.0f}원",
+    )
     k2.metric("부부 합산 세후 실제 수령액", f"{total_net:,.0f} 원", delta=f"-예상 세금 {total_tax:,.0f} 원", delta_color="inverse")
     k3.metric("월 평균 세후 현금흐름", f"{round(total_net / 12):,.0f} 원")
 
@@ -1434,22 +1584,22 @@ def render_dividend_tax_analysis(data: dict, fx_rate: float) -> None:
             st.success(f"✅ 안전 구간 — 잔여 한도: {TAX_LIMIT - sp_total:,.0f}원")
 
     display_df = acc_summary.sort_values("연간배당금_원", ascending=False)[
-        ["계좌", "명의", "과세구분", "연간배당금_원", "예상세금", "예상세후배당금"]
+        ["계좌", "명의", "과세구분", "정기배당금_원", "특별배당금_원", "예상세금", "예상세후배당금"]
     ].copy()
-    display_df.columns = ["계좌명", "명의", "과세 유형", "세전 연배당금(원)", "예상 세금(원)", "세후 수령액(원)"]
-    for col_name in ["세전 연배당금(원)", "예상 세금(원)", "세후 수령액(원)"]:
-        display_df[col_name] = display_df[col_name].map(lambda x: f"{int(x):,}")
+    display_df.columns = ["계좌명", "명의", "과세 유형", "정기배당(세전)", "⭐특별배당(세전)", "예상 세금(원)", "세후 수령액(원)"]
+    for col_name in ["정기배당(세전)", "⭐특별배당(세전)", "예상 세금(원)", "세후 수령액(원)"]:
+        display_df[col_name] = display_df[col_name].map(lambda x: f"{int(x):,}" if int(x) > 0 else "-")
 
     st.dataframe(display_df, use_container_width=True, hide_index=True)
 
 
-# --- 신규 기능 2: 환율 민감도 & 종합과세 임계 환율 계산기 ---
+# --- 환율 민감도 & 종합과세 임계 환율 계산기 ---
 def render_fx_sensitivity_analyzer(data: dict, calc: dict, current_fx: float) -> None:
     st.subheader("💱 환율 민감도 및 종합과세(연 2,000만 원) 임계 환율 계산기")
     st.caption("원/달러 환율 변동에 따른 전체 자산·주식 평가액·연간 배당금 변화를 시뮬레이션하고, 본인·배우자 각각 환율 몇 원에서 금융소득종합과세(연 2,000만 원)를 돌파하는지 임계 환율을 역산합니다.")
 
     stocks = data.get("stocks", [])
-    ttm_dps_map = get_ttm_dps_map(data)
+    ttm_dps_map = get_ttm_dps_map(data, regular_only=False)
     has_div_data = bool(data.get("dividend_tracking")) and any(v > 0 for v in ttm_dps_map.values())
 
     c_fx1, c_fx2, c_fx3 = st.columns(3)
@@ -1464,7 +1614,6 @@ def render_fx_sensitivity_analyzer(data: dict, calc: dict, current_fx: float) ->
     kr_stock_krw = int(calc["kr_total_krw"])
     re_cash_krw = int(calc["re_total_krw"] + calc["cash_total_krw"])
 
-    # 명의별·과세구분별 달러 배당금(USD) 및 원화 배당금(KRW) 집계
     me_taxable_usd_div = 0.0
     me_taxable_krw_div = 0
     sp_taxable_usd_div = 0.0
@@ -1509,7 +1658,6 @@ def render_fx_sensitivity_analyzer(data: dict, calc: dict, current_fx: float) ->
                 else:
                     me_taxable_krw_div += krw_d
 
-    # 상단 KPI: 10원 변동 민감도 & 본인/배우자 종합과세 임계 환율
     TAX_LIMIT = 20_000_000
     delta_10w_asset = round(us_total_usd * 10)
     total_usd_div = sum(b["usd_div"] for b in acc_buckets.values())
@@ -1568,18 +1716,15 @@ def render_fx_sensitivity_analyzer(data: dict, calc: dict, current_fx: float) ->
                 f"- **👥 배우자 일반계좌:** 달러 배당 `${sp_taxable_usd_div:,.2f}` / 원화 배당·이자 `{sp_taxable_krw_div + sp_other_krw:,}원` → 잔여 한도 `{max(0, sp_rem):,}원` ÷ `${sp_taxable_usd_div:,.2f}` = **{f'{sp_thresh_fx:,.1f}원' if sp_thresh_fx else '-'}**"
             )
 
-    # 환율 구간별 시뮬레이션 테이블 & 차트
     fx_points = sorted(set(list(range(1150, 1601, fx_step)) + [round(current_fx)]))
     sim_rows = []
     for fx in fx_points:
         stock_krw_at_fx = round(us_total_usd * fx) + kr_stock_krw
         total_asset_at_fx = stock_krw_at_fx + re_cash_krw
 
-        tot_gross_at_fx = 0
         tot_net_at_fx = 0
         for acc, b in acc_buckets.items():
             g_amt = round(b["usd_div"] * fx) + b["krw_div"]
-            tot_gross_at_fx += g_amt
             if b["tax_kind"] == "DEFERRED":
                 t_amt = 0
             elif b["tax_kind"] == "ISA":
@@ -1652,7 +1797,7 @@ def render_fx_sensitivity_analyzer(data: dict, calc: dict, current_fx: float) ->
     )
 
 
-# --- 목표 비중 & 리밸런싱 계산기 렌더링 (자동 100% 맞춤 기능 통합) ---
+# --- 목표 비중 & 리밸런싱 계산기 렌더링 ---
 def render_rebalancing_calculator(data: dict, calc: dict, fx_rate: float) -> None:
     st.subheader("⚖️ 목표 비중 & 리밸런싱 계산기 (자동 100% 맞춤 지원)")
     st.caption("원하는 핵심 종목의 목표 비중만 수정하세요. 합계가 100%가 아니어도 자동 비율 환산 또는 기준 종목 자동 채움 기능으로 한 번에 100%가 맞춰집니다.")
@@ -1960,16 +2105,18 @@ def render_retirement_simulator(data: dict, calc: dict, fx_rate: float) -> None:
 
     stock_krw = int(calc["stock_total_krw"])
     cash_krw = int(calc["cash_total_krw"])
-    _, net_div_krw = compute_current_after_tax_dividend_krw(data, fx_rate)
-
-    detected_net_yield = round((net_div_krw / stock_krw * 100), 2) if (stock_krw > 0 and net_div_krw > 0) else 2.80
-    detected_div_growth, growth_details = compute_weighted_dividend_growth_rate(data, fx_rate)
 
     c_base1, c_base2, c_base3 = st.columns(3)
     with c_base1:
         include_cash_start = st.checkbox("시작 원금에 CMA 현금 포함", value=True)
+        exclude_special_div = st.checkbox("일회성 특별 배당 제외 (순수 정기 배당 기준)", value=True)
         init_capital_krw = stock_krw + (cash_krw if include_cash_start else 0)
         st.info(f"시뮬레이션 시작 원금: **{init_capital_krw / 1e8:.2f}억 원**")
+
+    _, net_div_krw = compute_current_after_tax_dividend_krw(data, fx_rate, regular_only=exclude_special_div)
+    detected_net_yield = round((net_div_krw / stock_krw * 100), 2) if (stock_krw > 0 and net_div_krw > 0) else 2.80
+    detected_div_growth, growth_details = compute_weighted_dividend_growth_rate(data, fx_rate)
+
     with c_base2:
         price_growth_pct = st.slider("연평균 주가(자본) 상승률 (%)", min_value=0.0, max_value=15.0, value=6.0, step=0.5)
         init_net_yield_pct = st.slider(
@@ -1987,13 +2134,13 @@ def render_retirement_simulator(data: dict, calc: dict, fx_rate: float) -> None:
             max_value=15.0,
             value=detected_div_growth,
             step=0.1,
-            help="보유 종목의 실제 과거 연도별 1주당 배당금(DPS) 성장률(CAGR)을 평가금액 비중으로 가중평균한 값입니다.",
+            help="보유 종목의 실제 과거 연도별 정기 배당금 성장률(CAGR)을 평가금액 비중으로 가중평균한 값입니다.",
         )
         inflation_pct = st.slider("예상 연 물가상승률 (% · 실질 구매력용)", min_value=0.0, max_value=6.0, value=2.5, step=0.5)
 
     if growth_details:
         with st.expander(f"📊 실제 배당 이력 기반 가중평균 배당성장률 산출 근거 보기 (가중평균 {detected_div_growth:.1f}%)", expanded=False):
-            st.caption("수집된 각 종목의 과거 온전한 연도(전년도까지) 1주당 배당금 CAGR에 현재 보유 평가금액 가중치를 반영한 결과입니다.")
+            st.caption("수집된 각 종목의 과거 온전한 연도(전년도까지) 순수 정기 배당금 CAGR에 현재 보유 평가금액 가중치를 반영한 결과입니다.")
             st.dataframe(pd.DataFrame(growth_details), use_container_width=True, hide_index=True)
 
     c_inp1, c_inp2, c_inp3, c_inp4 = st.columns(4)
@@ -2437,8 +2584,8 @@ with tab_dash:
 with tab_div:
     col_d1, col_d2 = st.columns([3, 1.3])
     with col_d1:
-        st.subheader("💰 핵심 보유 TOP 5 배당 일정 · 1주당 배당금 성장 Tracking")
-        st.caption("주식 평가금액 비중 상위 5개 종목을 기준으로 공식 배당락일, 최근 배당수령일, 1주당 배당금 추이를 자동 추적합니다.")
+        st.subheader("💰 핵심 보유 TOP 5 배당 일정 · 정기/특별 구분 · 성장 Tracking")
+        st.caption("주식 평가금액 비중 상위 5개 종목을 기준으로 공식 배당락일, 최근 배당수령일, 정기/특별 배당 구분 및 1주당 배당금 추이를 자동 추적합니다.")
     with col_d2:
         if st.button("📡 공식 배당 기록 자동 수집 실행", use_container_width=True, type="primary"):
             with st.spinner("보유 종목의 공식 배당 공시 기록 수집 중..."):
@@ -2451,7 +2598,7 @@ with tab_div:
     top5_stocks = get_top5_stocks_by_weight(data, fx_rate)
 
     if not div_tracking:
-        st.info("아직 수집된 공식 배당 기록이 없습니다. 우측 상단 **'📡 공식 배당 기록 자동 수집 실행'** 버튼을 누르면 상위 5개 종목의 배당락일·최근 배당일·1주당 배당금, 계좌별 세후 배당금, 그리고 월별 배당 캘린더가 자동으로 채워집니다.")
+        st.info("아직 수집된 공식 배당 기록이 없습니다. 우측 상단 **'📡 공식 배당 기록 자동 수집 실행'** 버튼을 누르면 상위 5개 종목의 배당락일·최근 배당일·정기/특별 배당 구분 및 월별 캘린더가 자동으로 채워집니다.")
     else:
         today_str = datetime.now().strftime("%Y-%m-%d")
         latest_summary_rows = []
@@ -2469,7 +2616,7 @@ with tab_div:
             if not t_info or not t_info.get("history"):
                 continue
 
-            hist = sorted(t_info["history"], key=lambda x: x["ts"])
+            hist = classify_dividend_events(t_info["history"])
             top5_histories[name] = {"currency": curr, "history": hist}
 
             past_evs = [e for e in hist if e["ex_div_date"] <= today_str]
@@ -2484,11 +2631,13 @@ with tab_div:
             dps_fmt = format_dps_value(last_dps, curr)
             est_payout_krw = round(last_dps * shares * fx_mult)
             weight_pct = (round(shares * float(s["price"]) * fx_mult) / calc["stock_total_krw"] * 100) if calc["stock_total_krw"] else 0.0
+            div_badge = "⭐ 특별" if recent_ev.get("div_type") == "특별" else "정기"
 
             latest_summary_rows.append({
                 "종목명": name,
                 "티커": ticker,
                 "주식비중": f"{weight_pct:.1f}%",
+                "배당구분": div_badge,
                 "최신 배당락일": last_ex,
                 "최근 배당지급일": last_pay,
                 "1주당 배당금": dps_fmt,
@@ -2497,13 +2646,13 @@ with tab_div:
             })
 
         if latest_summary_rows:
-            st.markdown("#### 1) 핵심 TOP 5 종목 최신 배당락일 · 최근 배당지급일 · 1주당 배당금")
+            st.markdown("#### 1) 핵심 TOP 5 종목 최신 배당락일 · 최근 배당지급일 · 정기/특별 구분")
             st.dataframe(pd.DataFrame(latest_summary_rows), use_container_width=True, hide_index=True)
 
         if top5_histories:
             st.divider()
             st.markdown("#### 2) 1주당 배당금 추이 (1년 초과: 연도별 총액 · 1년 이내: 월별) & 배당 성장 신호등")
-            st.caption("각 종목별로 직전 해 대비 연간 1주당 배당 총액이 증가했으면 🔵(배당 성장), 감소했으면 🔴(배당 감소) 신호등으로 표시합니다.")
+            st.caption("각 종목별로 직전 해 대비 연간 1주당 배당 총액이 증가했으면 🔵(배당 성장), 감소했으면 🔴(배당 감소) 신호등으로 표시하며, 특별 배당이 포함된 회차는 ⭐로 표기합니다.")
 
             now = datetime.now()
             cutoff_abs_month = (now.year * 12 + now.month) - 11
@@ -2558,8 +2707,11 @@ with tab_div:
                     curr = info["currency"]
                     ym = yearly_dps_by_stock[name]
                     tot_dps = ym.get(yr, 0.0)
+                    has_spc = any(int(ev["year"]) == yr and ev.get("div_type") == "특별" for ev in info["history"])
                     if tot_dps > 0:
                         val_str = format_dps_value(tot_dps, curr)
+                        if has_spc:
+                            val_str += " ⭐"
                         prev_tot = ym.get(yr - 1, 0.0)
                         if prev_tot > 0:
                             if tot_dps > prev_tot * 1.0001:
@@ -2582,12 +2734,17 @@ with tab_div:
                 row_dict = {"기간 구분": f"{yr % 100:02d}/{mo:02d} (월별)"}
                 for name, info in top5_histories.items():
                     curr = info["currency"]
-                    m_sum = sum(
-                        float(ev["dps"])
-                        for ev in info["history"]
+                    evs_m = [
+                        ev for ev in info["history"]
                         if int(ev["year"]) == yr and int(ev["month"]) == mo
-                    )
-                    row_dict[name] = format_dps_value(m_sum, curr) if m_sum > 0 else "-"
+                    ]
+                    m_sum = sum(float(ev["dps"]) for ev in evs_m)
+                    has_spc_m = any(ev.get("div_type") == "특별" for ev in evs_m)
+                    if m_sum > 0:
+                        txt = format_dps_value(m_sum, curr)
+                        row_dict[name] = f"{txt} (⭐특별)" if has_spc_m else txt
+                    else:
+                        row_dict[name] = "-"
                 table_rows.append(row_dict)
 
             df_div_trend = pd.DataFrame(table_rows)
