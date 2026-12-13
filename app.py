@@ -1034,6 +1034,7 @@ def calculate_portfolio(data: dict, fx_rate: float) -> dict:
         "fx_rate": fx_rate,
         "stock_rows": stock_rows,
         "account_rows": account_rows,
+        "us_total_usd": us_total_usd,
         "us_total_krw": us_total_krw,
         "kr_total_krw": kr_total_krw,
         "stock_total_krw": stock_total_krw,
@@ -1076,15 +1077,10 @@ def format_dps_value(val: float, currency: str) -> str:
     return f"{val:,.0f}원"
 
 
-def compute_current_after_tax_dividend_krw(data: dict, fx_rate: float, isa_tax_free_limit: int = 2_000_000) -> tuple:
+def get_ttm_dps_map(data: dict) -> dict:
     div_tracking = data.get("dividend_tracking", {})
-    stocks = data.get("stocks", [])
-    if not div_tracking or not stocks:
-        return 0, 0
-
     now = datetime.now()
     cutoff_abs_month = (now.year * 12 + now.month) - 11
-
     ttm_dps_map = {}
     for ticker, t_info in div_tracking.items():
         hist = t_info.get("history", [])
@@ -1097,7 +1093,16 @@ def compute_current_after_tax_dividend_krw(data: dict, fx_rate: float, isa_tax_f
             prev_yr = now.year - 1
             ttm_sum = sum(float(ev.get("dps", 0)) for ev in hist if int(ev.get("year", 0)) == prev_yr)
         ttm_dps_map[ticker] = ttm_sum
+    return ttm_dps_map
 
+
+def compute_current_after_tax_dividend_krw(data: dict, fx_rate: float, isa_tax_free_limit: int = 2_000_000) -> tuple:
+    div_tracking = data.get("dividend_tracking", {})
+    stocks = data.get("stocks", [])
+    if not div_tracking or not stocks:
+        return 0, 0
+
+    ttm_dps_map = get_ttm_dps_map(data)
     acc_gross = {}
     for s in stocks:
         ticker = (s.get("ticker") or "").strip()
@@ -1126,7 +1131,6 @@ def compute_current_after_tax_dividend_krw(data: dict, fx_rate: float, isa_tax_f
 
 
 def compute_weighted_dividend_growth_rate(data: dict, fx_rate: float) -> tuple:
-    """실제 수집된 보유 종목의 과거 연도별 DPS 이력에서 평가액 가중평균 배당성장률(CAGR %) 산출"""
     div_tracking = data.get("dividend_tracking", {})
     stocks = data.get("stocks", [])
     if not div_tracking or not stocks:
@@ -1196,6 +1200,122 @@ def compute_weighted_dividend_growth_rate(data: dict, fx_rate: float) -> tuple:
     return max(0.0, min(15.0, weighted_avg)), detail_rows
 
 
+# --- 신규 기능 1: 월별 배당 캘린더 (1월~12월 현금흐름 & 종목 분포) ---
+def render_monthly_dividend_calendar(data: dict, fx_rate: float) -> None:
+    st.divider()
+    st.markdown("#### 4) 📅 월별 배당 캘린더 (1월~12월 세후 현금흐름 & 지급 종목 분포)")
+    st.caption("보유 중인 모든 종목의 최근 12개월 실제 공시 지급일(또는 배당락 기준 지급월)을 바탕으로 1월~12월 어느 달에 얼마의 세후 배당금이 유입되는지 보여줍니다.")
+
+    div_tracking = data.get("dividend_tracking", {})
+    stocks = data.get("stocks", [])
+    if not div_tracking or not stocks:
+        st.info("상단의 **'📡 공식 배당 기록 자동 수집 실행'** 버튼을 누르면 1월~12월 배당 캘린더가 자동으로 생성됩니다.")
+        return
+
+    now = datetime.now()
+    cutoff_abs_month = (now.year * 12 + now.month) - 11
+
+    def get_net_multiplier(acc_name: str) -> float:
+        acc_u = str(acc_name).upper()
+        if any(k in acc_u for k in ["연금", "IRP", "RIA", "DC", "DB"]):
+            return 1.0
+        elif "ISA" in acc_u:
+            return 1.0 - 0.099
+        return 1.0 - 0.154
+
+    monthly_totals = {m: 0 for m in range(1, 13)}
+    monthly_stock_map = {m: {} for m in range(1, 13)}
+
+    for s in stocks:
+        tk = (s.get("ticker") or "").strip()
+        if tk not in div_tracking:
+            continue
+        hist = div_tracking[tk].get("history", [])
+        if not hist:
+            continue
+
+        shares = float(s.get("shares", 0))
+        curr = s.get("currency", "USD").upper()
+        fx_mult = fx_rate if curr == "USD" else 1.0
+        net_mult = get_net_multiplier(s.get("account", ""))
+        name = s.get("name", tk)
+
+        recent_evs = [
+            ev for ev in hist
+            if (int(ev.get("year", 0)) * 12 + int(ev.get("month", 0))) >= cutoff_abs_month
+        ]
+        if not recent_evs:
+            prev_y = now.year - 1
+            recent_evs = [ev for ev in hist if int(ev.get("year", 0)) == prev_y]
+
+        for ev in recent_evs:
+            p_dt = str(ev.get("pay_date", ""))
+            pay_month = None
+            if len(p_dt) >= 7 and p_dt[4] == "-" and p_dt[5:7].isdigit():
+                m_cand = int(p_dt[5:7])
+                if 1 <= m_cand <= 12:
+                    pay_month = m_cand
+            if pay_month is None:
+                pay_month = int(ev.get("month", 1))
+
+            net_krw = round(shares * float(ev.get("dps", 0)) * fx_mult * net_mult)
+            if net_krw > 0:
+                monthly_totals[pay_month] += net_krw
+                monthly_stock_map[pay_month][name] = monthly_stock_map[pay_month].get(name, 0) + net_krw
+
+    total_year_net = sum(monthly_totals.values())
+    if total_year_net <= 0:
+        st.info("최근 12개월 내 배당 지급 이력이 확인되지 않았습니다.")
+        return
+
+    max_m = max(monthly_totals, key=lambda m: monthly_totals[m])
+    min_m = min(monthly_totals, key=lambda m: monthly_totals[m])
+    active_months = sum(1 for v in monthly_totals.values() if v > 0)
+
+    c_m1, c_m2, c_m3 = st.columns(3)
+    c_m1.metric("배당 유입 개월 수", f"연간 {active_months}개월 유입", "월배당주+분기배당주 조합")
+    c_m2.metric("최대 배당 수령월", f"{max_m}월 ({monthly_totals[max_m]:,.0f}원)", f"연간 비중 {monthly_totals[max_m]/total_year_net*100:.1f}%")
+    c_m3.metric("최소 배당 수령월", f"{min_m}월 ({monthly_totals[min_m]:,.0f}원)", f"연간 비중 {monthly_totals[min_m]/total_year_net*100:.1f}%")
+
+    months_lbl = [f"{m}월" for m in range(1, 13)]
+    vals_man = [round(monthly_totals[m] / 1e4, 1) for m in range(1, 13)]
+
+    fig_cal = go.Figure(
+        data=[
+            go.Bar(
+                x=months_lbl,
+                y=vals_man,
+                marker_color="#0ea5e9",
+                text=[f"{v:,.0f}만" if v > 0 else "0" for v in vals_man],
+                textposition="outside",
+            )
+        ]
+    )
+    y_max_cal = max(vals_man) * 1.18 if vals_man else 100
+    fig_cal.update_layout(
+        height=310,
+        xaxis=dict(title="지급 월 (1월 ~ 12월)"),
+        yaxis=dict(title="세후 예상 배당금 (만 원)", range=[0, y_max_cal]),
+        margin=dict(t=20, b=20, l=20, r=20),
+    )
+    st.plotly_chart(fig_cal, use_container_width=True)
+
+    cal_rows = []
+    for m in range(1, 13):
+        amt = monthly_totals[m]
+        pct = (amt / total_year_net * 100) if total_year_net > 0 else 0.0
+        sorted_st = sorted(monthly_stock_map[m].items(), key=lambda x: x[1], reverse=True)
+        breakdown = ", ".join([f"{k}({v/1e4:,.1f}만)" for k, v in sorted_st]) if sorted_st else "-"
+        cal_rows.append({
+            "지급 월": f"{m}월",
+            "세후 예상 배당금(원)": f"{amt:,}원",
+            "연간 비중": f"{pct:.1f}%",
+            "해당 월 지급 종목 내역 (세후)": breakdown,
+        })
+
+    st.dataframe(pd.DataFrame(cal_rows), use_container_width=True, hide_index=True)
+
+
 def render_dividend_tax_analysis(data: dict, fx_rate: float) -> None:
     st.divider()
     st.markdown("#### 3) 🧾 계좌별 세후 예상 배당금 및 부부 합산·개인별 종합과세(연 2,000만 원) 한도")
@@ -1206,21 +1326,7 @@ def render_dividend_tax_analysis(data: dict, fx_rate: float) -> None:
     if not stocks:
         return
 
-    now = datetime.now()
-    cutoff_abs_month = (now.year * 12 + now.month) - 11
-
-    ttm_dps_map = {}
-    for ticker, t_info in div_tracking.items():
-        hist = t_info.get("history", [])
-        ttm_sum = sum(
-            float(ev.get("dps", 0))
-            for ev in hist
-            if (int(ev.get("year", 0)) * 12 + int(ev.get("month", 0))) >= cutoff_abs_month
-        )
-        if ttm_sum <= 0 and hist:
-            prev_yr = now.year - 1
-            ttm_sum = sum(float(ev.get("dps", 0)) for ev in hist if int(ev.get("year", 0)) == prev_yr)
-        ttm_dps_map[ticker] = ttm_sum
+    ttm_dps_map = get_ttm_dps_map(data)
 
     def classify_account(acc_name: str):
         acc = str(acc_name).upper()
@@ -1335,6 +1441,215 @@ def render_dividend_tax_analysis(data: dict, fx_rate: float) -> None:
         display_df[col_name] = display_df[col_name].map(lambda x: f"{int(x):,}")
 
     st.dataframe(display_df, use_container_width=True, hide_index=True)
+
+
+# --- 신규 기능 2: 환율 민감도 & 종합과세 임계 환율 계산기 ---
+def render_fx_sensitivity_analyzer(data: dict, calc: dict, current_fx: float) -> None:
+    st.subheader("💱 환율 민감도 및 종합과세(연 2,000만 원) 임계 환율 계산기")
+    st.caption("원/달러 환율 변동에 따른 전체 자산·주식 평가액·연간 배당금 변화를 시뮬레이션하고, 본인·배우자 각각 환율 몇 원에서 금융소득종합과세(연 2,000만 원)를 돌파하는지 임계 환율을 역산합니다.")
+
+    stocks = data.get("stocks", [])
+    ttm_dps_map = get_ttm_dps_map(data)
+    has_div_data = bool(data.get("dividend_tracking")) and any(v > 0 for v in ttm_dps_map.values())
+
+    c_fx1, c_fx2, c_fx3 = st.columns(3)
+    with c_fx1:
+        me_other_krw = st.number_input("본인 기타 금융소득 (예·적금 이자 / 만 원)", min_value=0, value=0, step=50, key="fx_me_int") * 10_000
+    with c_fx2:
+        sp_other_krw = st.number_input("배우자 기타 금융소득 (예·적금 이자 / 만 원)", min_value=0, value=0, step=50, key="fx_sp_int") * 10_000
+    with c_fx3:
+        fx_step = st.selectbox("시뮬레이션 환율 간격", [25, 50, 100], index=1, format_func=lambda x: f"{x}원 단위")
+
+    us_total_usd = float(calc["us_total_usd"])
+    kr_stock_krw = int(calc["kr_total_krw"])
+    re_cash_krw = int(calc["re_total_krw"] + calc["cash_total_krw"])
+
+    # 명의별·과세구분별 달러 배당금(USD) 및 원화 배당금(KRW) 집계
+    me_taxable_usd_div = 0.0
+    me_taxable_krw_div = 0
+    sp_taxable_usd_div = 0.0
+    sp_taxable_krw_div = 0
+
+    acc_buckets = {}
+    for s in stocks:
+        tk = (s.get("ticker") or "").strip()
+        shares = float(s.get("shares", 0))
+        curr = s.get("currency", "USD").upper()
+        acc = (s.get("account") or "미지정 계좌").strip()
+        acc_u = acc.upper()
+        is_spouse = any(k in acc_u for k in ["배우자", "와이프", "SPOUSE"])
+        owner = "배우자" if is_spouse else "본인"
+
+        if any(k in acc_u for k in ["연금", "IRP", "RIA", "DC", "DB"]):
+            tax_kind = "DEFERRED"
+            is_subject = False
+        elif "ISA" in acc_u:
+            tax_kind = "ISA"
+            is_subject = False
+        else:
+            tax_kind = "GENERAL"
+            is_subject = True
+
+        ttm_dps = ttm_dps_map.get(tk, 0.0)
+        b = acc_buckets.setdefault(acc, {"tax_kind": tax_kind, "usd_div": 0.0, "krw_div": 0})
+        if curr == "USD":
+            usd_d = shares * ttm_dps
+            b["usd_div"] += usd_d
+            if is_subject:
+                if owner == "배우자":
+                    sp_taxable_usd_div += usd_d
+                else:
+                    me_taxable_usd_div += usd_d
+        else:
+            krw_d = round(shares * ttm_dps)
+            b["krw_div"] += krw_d
+            if is_subject:
+                if owner == "배우자":
+                    sp_taxable_krw_div += krw_d
+                else:
+                    me_taxable_krw_div += krw_d
+
+    # 상단 KPI: 10원 변동 민감도 & 본인/배우자 종합과세 임계 환율
+    TAX_LIMIT = 20_000_000
+    delta_10w_asset = round(us_total_usd * 10)
+    total_usd_div = sum(b["usd_div"] for b in acc_buckets.values())
+    delta_50w_div = round(total_usd_div * 50)
+
+    def calc_threshold_fx(usd_div: float, fixed_krw: int):
+        rem_krw = TAX_LIMIT - fixed_krw
+        if usd_div <= 0:
+            return None, rem_krw
+        return rem_krw / usd_div, rem_krw
+
+    me_thresh_fx, me_rem = calc_threshold_fx(me_taxable_usd_div, me_taxable_krw_div + me_other_krw)
+    sp_thresh_fx, sp_rem = calc_threshold_fx(sp_taxable_usd_div, sp_taxable_krw_div + sp_other_krw)
+
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric(
+        "달러 보유 평가액 (환율 노출)",
+        f"${us_total_usd:,.0f}",
+        f"환율 10원 변동 시 자산 ±{delta_10w_asset / 1e4:,.0f}만 원",
+    )
+    k2.metric(
+        "연간 달러 배당금 (세전)",
+        f"${total_usd_div:,.0f}" if has_div_data else "배당수집 필요",
+        f"환율 50원 변동 시 연배당 ±{delta_50w_div / 1e4:,.0f}만 원" if has_div_data else "배당 탭에서 수집 실행",
+    )
+    if not has_div_data or me_thresh_fx is None:
+        k3.metric("👤 본인 종합과세 임계 환율", "-", "달러 과세 배당 데이터 필요")
+    elif me_thresh_fx <= 0:
+        k3.metric("👤 본인 종합과세 임계 환율", "이미 원화 소득 초과", "추가 달러 배당 여력 없음")
+    else:
+        diff_me = me_thresh_fx - current_fx
+        k3.metric(
+            "👤 본인 종합과세 임계 환율",
+            f"{me_thresh_fx:,.1f}원",
+            f"현재 환율 대비 {diff_me:+,.1f}원 ({'여유' if diff_me > 0 else '초과 중'})",
+            delta_color="normal" if diff_me > 0 else "inverse",
+        )
+
+    if not has_div_data or sp_thresh_fx is None:
+        k4.metric("👥 배우자 종합과세 임계 환율", "-", "달러 과세 배당 데이터 필요")
+    elif sp_thresh_fx <= 0:
+        k4.metric("👥 배우자 종합과세 임계 환율", "이미 원화 소득 초과", "추가 달러 배당 여력 없음")
+    else:
+        diff_sp = sp_thresh_fx - current_fx
+        k4.metric(
+            "👥 배우자 종합과세 임계 환율",
+            f"{sp_thresh_fx:,.1f}원",
+            f"현재 환율 대비 {diff_sp:+,.1f}원 ({'여유' if diff_sp > 0 else '초과 중'})",
+            delta_color="normal" if diff_sp > 0 else "inverse",
+        )
+
+    if has_div_data:
+        with st.expander("🔍 임계 환율 상세 산출 내역 보기", expanded=False):
+            st.markdown(
+                f"- **👤 본인 일반계좌:** 달러 배당 `${me_taxable_usd_div:,.2f}` / 원화 배당·이자 `{me_taxable_krw_div + me_other_krw:,}원` → 잔여 한도 `{max(0, me_rem):,}원` ÷ `${me_taxable_usd_div:,.2f}` = **{f'{me_thresh_fx:,.1f}원' if me_thresh_fx else '-'}**\n"
+                f"- **👥 배우자 일반계좌:** 달러 배당 `${sp_taxable_usd_div:,.2f}` / 원화 배당·이자 `{sp_taxable_krw_div + sp_other_krw:,}원` → 잔여 한도 `{max(0, sp_rem):,}원` ÷ `${sp_taxable_usd_div:,.2f}` = **{f'{sp_thresh_fx:,.1f}원' if sp_thresh_fx else '-'}**"
+            )
+
+    # 환율 구간별 시뮬레이션 테이블 & 차트
+    fx_points = sorted(set(list(range(1150, 1601, fx_step)) + [round(current_fx)]))
+    sim_rows = []
+    for fx in fx_points:
+        stock_krw_at_fx = round(us_total_usd * fx) + kr_stock_krw
+        total_asset_at_fx = stock_krw_at_fx + re_cash_krw
+
+        tot_gross_at_fx = 0
+        tot_net_at_fx = 0
+        for acc, b in acc_buckets.items():
+            g_amt = round(b["usd_div"] * fx) + b["krw_div"]
+            tot_gross_at_fx += g_amt
+            if b["tax_kind"] == "DEFERRED":
+                t_amt = 0
+            elif b["tax_kind"] == "ISA":
+                t_amt = round(max(0, g_amt - 2_000_000) * 0.099)
+            else:
+                t_amt = round(g_amt * 0.154)
+            tot_net_at_fx += (g_amt - t_amt)
+
+        me_tot_inc = round(me_taxable_usd_div * fx) + me_taxable_krw_div + me_other_krw
+        sp_tot_inc = round(sp_taxable_usd_div * fx) + sp_taxable_krw_div + sp_other_krw
+        is_cur = abs(fx - round(current_fx)) == 0
+
+        sim_rows.append({
+            "fx_num": fx,
+            "환율 (USD/KRW)": f"👉 {fx:,}원 (현재)" if is_cur else f"{fx:,}원",
+            "주식 평가액": f"{stock_krw_at_fx / 1e8:.2f}억 원",
+            "전체 순자산": f"{total_asset_at_fx / 1e8:.2f}억 원",
+            "세후 연배당금": f"{tot_net_at_fx:,}원" if has_div_data else "-",
+            "세후 월배당금": f"{round(tot_net_at_fx / 12):,}원" if has_div_data else "-",
+            "본인 종합과세 한도": f"{me_tot_inc / TAX_LIMIT * 100:.1f}% ({'🚨초과' if me_tot_inc > TAX_LIMIT else '안전'})" if has_div_data else "-",
+            "배우자 종합과세 한도": f"{sp_tot_inc / TAX_LIMIT * 100:.1f}% ({'🚨초과' if sp_tot_inc > TAX_LIMIT else '안전'})" if has_div_data else "-",
+            "stock_eok": round(stock_krw_at_fx / 1e8, 2),
+            "me_inc_man": round(me_tot_inc / 1e4, 1),
+            "sp_inc_man": round(sp_tot_inc / 1e4, 1),
+        })
+
+    df_fx_sim = pd.DataFrame(sim_rows)
+
+    c_ch1, c_ch2 = st.columns(2)
+    with c_ch1:
+        st.markdown("##### 📈 환율별 주식 평가금액 변화 (억 원)")
+        fig_fx_st = go.Figure()
+        fig_fx_st.add_trace(go.Scatter(
+            x=df_fx_sim["fx_num"],
+            y=df_fx_sim["stock_eok"],
+            mode="lines+markers",
+            name="주식 평가액 (억 원)",
+            line=dict(color="#2563eb", width=3),
+        ))
+        fig_fx_st.add_vline(x=current_fx, line_dash="dash", line_color="#16a34a", annotation_text="현재 환율")
+        fig_fx_st.update_layout(height=300, xaxis=dict(title="원/달러 환율 (원)"), yaxis=dict(title="주식 평가액 (억 원)"), margin=dict(t=20, b=20, l=20, r=20))
+        st.plotly_chart(fig_fx_st, use_container_width=True)
+
+    with c_ch2:
+        st.markdown("##### 🧾 환율별 개인별 종합과세 소득 추이 (한도 2,000만 원)")
+        fig_fx_tax = go.Figure()
+        fig_fx_tax.add_trace(go.Scatter(
+            x=df_fx_sim["fx_num"],
+            y=df_fx_sim["me_inc_man"],
+            mode="lines+markers",
+            name="본인 과세합산 (만 원)",
+            line=dict(color="#0284c7", width=3),
+        ))
+        fig_fx_tax.add_trace(go.Scatter(
+            x=df_fx_sim["fx_num"],
+            y=df_fx_sim["sp_inc_man"],
+            mode="lines+markers",
+            name="배우자 과세합산 (만 원)",
+            line=dict(color="#7c3aed", width=3),
+        ))
+        fig_fx_tax.add_hline(y=2000, line_dash="dot", line_color="#dc2626", annotation_text="종합과세 기준 (2,000만 원)")
+        fig_fx_tax.add_vline(x=current_fx, line_dash="dash", line_color="#16a34a")
+        fig_fx_tax.update_layout(height=300, xaxis=dict(title="원/달러 환율 (원)"), yaxis=dict(title="과세 대상 금융소득 (만 원)"), margin=dict(t=20, b=20, l=20, r=20))
+        st.plotly_chart(fig_fx_tax, use_container_width=True)
+
+    st.dataframe(
+        df_fx_sim[["환율 (USD/KRW)", "주식 평가액", "전체 순자산", "세후 연배당금", "세후 월배당금", "본인 종합과세 한도", "배우자 종합과세 한도"]],
+        use_container_width=True,
+        hide_index=True,
+    )
 
 
 # --- 목표 비중 & 리밸런싱 계산기 렌더링 (자동 100% 맞춤 기능 통합) ---
@@ -1638,7 +1953,7 @@ def render_rebalancing_calculator(data: dict, calc: dict, fx_rate: float) -> Non
     st.plotly_chart(fig_rb, use_container_width=True)
 
 
-# --- 은퇴 현금흐름 복리 시뮬레이터 (가중평균 배당성장률 + 은퇴 시 배당주 전환 + 건보료·종소세 차감 통합) ---
+# --- 은퇴 현금흐름 복리 시뮬레이터 ---
 def render_retirement_simulator(data: dict, calc: dict, fx_rate: float) -> None:
     st.subheader("🔮 은퇴 현금흐름 복리 시뮬레이터")
     st.caption("실제 보유 종목의 세후 배당수익률 및 과거 배당 이력 기반 가중평균 배당성장률을 자동 연동하고, 은퇴 시점 성장주→배당주 전환 및 건보료·종합과세 차감 후 실질 월 배당금을 시뮬레이션합니다.")
@@ -1650,7 +1965,6 @@ def render_retirement_simulator(data: dict, calc: dict, fx_rate: float) -> None:
     detected_net_yield = round((net_div_krw / stock_krw * 100), 2) if (stock_krw > 0 and net_div_krw > 0) else 2.80
     detected_div_growth, growth_details = compute_weighted_dividend_growth_rate(data, fx_rate)
 
-    # 1. 기본 자산 및 복리 가정
     c_base1, c_base2, c_base3 = st.columns(3)
     with c_base1:
         include_cash_start = st.checkbox("시작 원금에 CMA 현금 포함", value=True)
@@ -1682,7 +1996,6 @@ def render_retirement_simulator(data: dict, calc: dict, fx_rate: float) -> None:
             st.caption("수집된 각 종목의 과거 온전한 연도(전년도까지) 1주당 배당금 CAGR에 현재 보유 평가금액 가중치를 반영한 결과입니다.")
             st.dataframe(pd.DataFrame(growth_details), use_container_width=True, hide_index=True)
 
-    # 2. 적립 및 목표 생활비 설정
     c_inp1, c_inp2, c_inp3, c_inp4 = st.columns(4)
     with c_inp1:
         years_to_retire = st.slider("은퇴까지 투자 기간 (년)", min_value=1, max_value=30, value=10, step=1)
@@ -1693,7 +2006,6 @@ def render_retirement_simulator(data: dict, calc: dict, fx_rate: float) -> None:
     with c_inp4:
         target_monthly_man = st.number_input("은퇴 목표 월 생활비 (실수령 / 만 원)", min_value=100, value=600, step=50)
 
-    # 3. 은퇴 시점 배당주 전환(리밸런싱) & 은퇴 후 건보료·종합과세 차감 옵션
     st.markdown("##### 🔄 은퇴 시점 자산 전환(성장주 → 배당주) & 건보료·종합소득세 반영")
     c_sw1, c_sw2, c_sw3, c_sw4 = st.columns([1.2, 1.1, 1.1, 1.2])
     with c_sw1:
@@ -1730,7 +2042,6 @@ def render_retirement_simulator(data: dict, calc: dict, fx_rate: float) -> None:
 
     use_real_value = st.checkbox("물가상승률을 차감한 '현재 가치(실질 구매력)' 기준으로 결과 보기", value=False)
 
-    # 연도별 복리 시뮬레이션 계산
     r_price = price_growth_pct / 100.0
     r_div_g = div_growth_pct / 100.0
     r_inf = inflation_pct / 100.0
@@ -1758,7 +2069,6 @@ def render_retirement_simulator(data: dict, calc: dict, fx_rate: float) -> None:
         disp_div_hold = (div_drip / deflator) * extra_tax_mult
         disp_mo_hold = disp_div_hold / 12.0
 
-        # 은퇴 시점(또는 각 연도 기준) 성장주 -> 고배당주 전환 시 예상 배당금 계산
         if enable_retire_switch:
             sw_ratio = switch_portion_pct / 100.0
             kept_div = div_drip * (1.0 - sw_ratio)
@@ -1770,7 +2080,6 @@ def render_retirement_simulator(data: dict, calc: dict, fx_rate: float) -> None:
         disp_div_switch = (raw_div_switch / deflator) * extra_tax_mult
         disp_mo_switch = disp_div_switch / 12.0
 
-        disp_cap_nodrip = cap_nodrip / deflator
         disp_mo_nodrip = ((div_nodrip / deflator) * extra_tax_mult) / 12.0
 
         primary_mo = disp_mo_switch if enable_retire_switch else disp_mo_hold
@@ -1793,7 +2102,6 @@ def render_retirement_simulator(data: dict, calc: dict, fx_rate: float) -> None:
             "목표생활비_충당률": round(cover_pct, 1),
         })
 
-        # 다음 해 복리 이월
         cur_yield_on_price = (div_drip / cap_drip) if cap_drip > 0 else (init_net_yield_pct / 100.0)
         reinvested_div = div_drip * drip_ratio
         new_inflow_drip = annual_contrib_krw + reinvested_div
@@ -1816,7 +2124,7 @@ def render_retirement_simulator(data: dict, calc: dict, fx_rate: float) -> None:
     )
     if enable_retire_switch:
         m2.metric(
-            f"은퇴 시 배당주 전환 후 월 실수령액",
+            "은퇴 시 배당주 전환 후 월 실수령액",
             f"{final_row['전환_월배당_원'] / 1e4:,.0f}만 원",
             f"기존 유지({final_row['유지_월배당_원'] / 1e4:,.0f}만) 대비 +{switch_bonus_mo / 1e4:,.0f}만 원",
         )
@@ -1838,7 +2146,6 @@ def render_retirement_simulator(data: dict, calc: dict, fx_rate: float) -> None:
         f"유지 시 {freedom_year_hold}년 / 전환 시 {freedom_year_switch}년" if (enable_retire_switch and freedom_year_hold and freedom_year_switch) else "경제적 자유 도달 시점",
     )
 
-    # 2중 차트
     c_ch1, c_ch2 = st.columns(2)
     x_years = [r["연도"] for r in sim_rows]
 
@@ -1856,7 +2163,7 @@ def render_retirement_simulator(data: dict, calc: dict, fx_rate: float) -> None:
         st.plotly_chart(fig_cap, use_container_width=True)
 
     with c_ch2:
-        st.markdown(f"##### 💵 연도별 실수령 월 배당금 비교 (세금·건보료 차감후)")
+        st.markdown("##### 💵 연도별 실수령 월 배당금 비교 (세금·건보료 차감후)")
         fig_mo = go.Figure()
         fig_mo.add_trace(go.Bar(
             x=x_years,
@@ -2020,9 +2327,10 @@ with st.expander("🧭 포트폴리오 실시간 강점 · 보완점 진단", ex
         for item_txt in weaknesses:
             st.warning(item_txt)
 
-tab_dash, tab_div, tab_rebal, tab_retire, tab_stock, tab_re_cash, tab_acc, tab_month = st.tabs([
+tab_dash, tab_div, tab_fx, tab_rebal, tab_retire, tab_stock, tab_re_cash, tab_acc, tab_month = st.tabs([
     "📈 리포트 & 차트",
-    "💰 배당 일정 & 성장 분석",
+    "💰 배당 일정 & 성장·캘린더",
+    "💱 환율 민감도 & 임계환율",
     "⚖️ 목표 비중 & 리밸런싱",
     "🔮 은퇴 현금흐름 시뮬레이터",
     "💹 주식 추가/수정/매도",
@@ -2125,7 +2433,7 @@ with tab_dash:
     )
     st.plotly_chart(fig_div, use_container_width=True)
 
-# ================= 배당 일정 & 성장 분석 + 세후 배당·부부 종합과세 한도 =================
+# ================= 배당 일정 & 성장 분석 + 세후 배당 + 월별 배당 캘린더 =================
 with tab_div:
     col_d1, col_d2 = st.columns([3, 1.3])
     with col_d1:
@@ -2143,7 +2451,7 @@ with tab_div:
     top5_stocks = get_top5_stocks_by_weight(data, fx_rate)
 
     if not div_tracking:
-        st.info("아직 수집된 공식 배당 기록이 없습니다. 우측 상단 **'📡 공식 배당 기록 자동 수집 실행'** 버튼을 누르면 상위 5개 종목의 배당락일·최근 배당일·1주당 배당금 및 계좌별 세후 배당금이 자동으로 채워집니다.")
+        st.info("아직 수집된 공식 배당 기록이 없습니다. 우측 상단 **'📡 공식 배당 기록 자동 수집 실행'** 버튼을 누르면 상위 5개 종목의 배당락일·최근 배당일·1주당 배당금, 계좌별 세후 배당금, 그리고 월별 배당 캘린더가 자동으로 채워집니다.")
     else:
         today_str = datetime.now().strftime("%Y-%m-%d")
         latest_summary_rows = []
@@ -2286,6 +2594,11 @@ with tab_div:
             st.dataframe(df_div_trend, use_container_width=True, hide_index=True)
 
     render_dividend_tax_analysis(data, fx_rate)
+    render_monthly_dividend_calendar(data, fx_rate)
+
+# ================= 환율 민감도 & 종합과세 임계 환율 탭 =================
+with tab_fx:
+    render_fx_sensitivity_analyzer(data, calc, fx_rate)
 
 # ================= 목표 비중 & 리밸런싱 계산기 탭 =================
 with tab_rebal:
