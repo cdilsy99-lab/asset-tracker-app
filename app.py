@@ -1,20 +1,10 @@
-# Build the complete updated app.py preserving 100% of existing features while adding Option 1 (Hybrid):
-# 1. Top dashboard section (right below the 4 main KPI metric cards, above the tabs):
-#    - Section A: "🏆 시장 대비 수익률 비교 (기간별 자동 비교 & 평단가 기준 실제 수익률)"
-#      * Fetches historical closing prices via Yahoo Finance chart API (`range=1y&interval=1d`) for all portfolio stocks + benchmarks (`^GSPC` S&P 500, `^KS11` KOSPI).
-#      * Computes weighted portfolio returns across 1M, 3M, YTD, and 1Y (no user input required!).
-#      * Also displays actual cost-basis return & P&L for any stocks where `avg_price` has been entered!
-#    - Section B: "🧭 포트폴리오 실시간 강점 · 보완점 진단"
-#      * Dynamically analyzes current portfolio weights (real estate %, US vs KR %, top single-stock/top-2 concentration %, dividend ETF share %, cash/gold buffer %) and renders two clean cards at the top: 장점(강점) & 단점(보완점).
-# 2. In `💹 주식 추가/수정/매도` tab:
-#    - Adds optional `평균 매수단가 (평단가, 선택사항 — 0이면 미입력)` to both `기존 보유 종목 수정` and `신규 종목 추가` forms so the user can enter purchase prices gradually whenever convenient.
-
-updated_app_code = r'''import base64
+import base64
 import json
 import os
 import re
+import time
 from datetime import datetime, timedelta, timezone
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
@@ -331,7 +321,7 @@ def build_asset_trend_series(history_list: list) -> tuple:
     return x_labels, y_vals, text_vals
 
 
-# --- GitHub Private Repo 실시간 양방향 동기화 모듈 (PC <-> 모바일 공통 저장소) ---
+# --- GitHub Private Repo 실시간 양방향 동기화 모듈 (HTTP 409 Conflict 자동 복구 내장) ---
 def get_github_config() -> dict:
     try:
         if "github" in st.secrets:
@@ -357,13 +347,40 @@ def get_github_config() -> dict:
     return {}
 
 
-def github_load_data(cfg: dict) -> tuple:
-    api_url = f"https://api.github.com/repos/{cfg['repo']}/contents/{cfg['path']}?ref={cfg['branch']}"
+def github_get_latest_sha(cfg: dict) -> str:
+    """저장 직전에 GitHub 원격 저장소의 최신 파일 sha를 실시간 조회 (캐시 방지를 위해 타임스탬프 쿼리 포함)"""
+    ts_nonce = int(time.time() * 1000)
+    api_url = f"https://api.github.com/repos/{cfg['repo']}/contents/{cfg['path']}?ref={cfg['branch']}&_t={ts_nonce}"
     req = Request(
         api_url,
         headers={
             "Authorization": f"Bearer {cfg['token']}",
             "Accept": "application/vnd.github+json",
+            "Cache-Control": "no-cache",
+            "User-Agent": "AssetTrackerApp",
+        },
+    )
+    try:
+        with urlopen(req, timeout=6) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+            return payload.get("sha", "")
+    except HTTPError as e:
+        if e.code == 404:
+            return ""
+        raise
+    except Exception:
+        return ""
+
+
+def github_load_data(cfg: dict) -> tuple:
+    ts_nonce = int(time.time() * 1000)
+    api_url = f"https://api.github.com/repos/{cfg['repo']}/contents/{cfg['path']}?ref={cfg['branch']}&_t={ts_nonce}"
+    req = Request(
+        api_url,
+        headers={
+            "Authorization": f"Bearer {cfg['token']}",
+            "Accept": "application/vnd.github+json",
+            "Cache-Control": "no-cache",
             "User-Agent": "AssetTrackerApp",
         },
     )
@@ -379,37 +396,62 @@ def github_load_data(cfg: dict) -> tuple:
         return None, "", f"GitHub 불러오기 실패 ({e})"
 
 
-def github_save_data(cfg: dict, data: dict, sha: str = "") -> tuple:
+def github_save_data(cfg: dict, data: dict, sha: str = "", max_retries: int = 3) -> tuple:
+    """
+    저장 직전 항상 최신 sha를 GitHub에서 조회하고,
+    동시 커밋 등으로 HTTP 409 Conflict 발생 시 최신 sha를 다시 받아 최대 3회 자동 재시도합니다.
+    """
     api_url = f"https://api.github.com/repos/{cfg['repo']}/contents/{cfg['path']}"
     sanitize_portfolio_accounts(data)
     if "monthly_history" in data:
         data["monthly_history"] = compact_monthly_history(data["monthly_history"])
     raw_bytes = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
-    body = {
-        "message": f"Update portfolio ({datetime.now().strftime('%Y-%m-%d %H:%M')})",
-        "content": base64.b64encode(raw_bytes).decode("ascii"),
-        "branch": cfg["branch"],
-    }
-    if sha:
-        body["sha"] = sha
-    req = Request(
-        api_url,
-        data=json.dumps(body).encode("utf-8"),
-        method="PUT",
-        headers={
-            "Authorization": f"Bearer {cfg['token']}",
-            "Accept": "application/vnd.github+json",
-            "Content-Type": "application/json",
-            "User-Agent": "AssetTrackerApp",
-        },
-    )
-    try:
-        with urlopen(req, timeout=8) as resp:
-            res_payload = json.loads(resp.read().decode("utf-8"))
-            new_sha = res_payload.get("content", {}).get("sha", sha)
-            return True, new_sha, "PC·모바일 클라우드 저장 완료"
-    except Exception as e:
-        return False, sha, f"GitHub 저장 오류: {e}"
+    encoded_content = base64.b64encode(raw_bytes).decode("ascii")
+
+    # 1차 시도 전 원격 최신 sha를 우선 조회하여 409 충돌 원천 차단
+    latest_sha = github_get_latest_sha(cfg) or sha
+
+    last_err = ""
+    for attempt in range(max_retries):
+        if attempt > 0:
+            time.sleep(0.4 * attempt)
+            latest_sha = github_get_latest_sha(cfg)
+
+        body = {
+            "message": f"Update portfolio ({datetime.now().strftime('%Y-%m-%d %H:%M')})",
+            "content": encoded_content,
+            "branch": cfg["branch"],
+        }
+        if latest_sha:
+            body["sha"] = latest_sha
+
+        req = Request(
+            api_url,
+            data=json.dumps(body).encode("utf-8"),
+            method="PUT",
+            headers={
+                "Authorization": f"Bearer {cfg['token']}",
+                "Accept": "application/vnd.github+json",
+                "Content-Type": "application/json",
+                "User-Agent": "AssetTrackerApp",
+            },
+        )
+        try:
+            with urlopen(req, timeout=8) as resp:
+                res_payload = json.loads(resp.read().decode("utf-8"))
+                new_sha = res_payload.get("content", {}).get("sha", latest_sha)
+                return True, new_sha, "PC·모바일 클라우드 저장 완료"
+        except HTTPError as e:
+            last_err = f"HTTP Error {e.code}: {e.reason}"
+            if e.code in (409, 422):
+                # 버전 충돌 시 루프를 돌며 최신 sha를 다시 받아 자동 재시도
+                continue
+            return False, latest_sha, f"GitHub 저장 오류: {last_err}"
+        except Exception as e:
+            last_err = str(e)
+            return False, latest_sha, f"GitHub 저장 오류: {last_err}"
+
+    return False, latest_sha, f"GitHub 저장 오류 (재시도 초과): {last_err}"
 
 
 def load_portfolio_state() -> None:
@@ -464,8 +506,6 @@ def persist_portfolio_state(data: dict) -> str:
     gh_cfg = get_github_config()
     if gh_cfg:
         sha = st.session_state.get("github_sha", "")
-        if not sha:
-            _, sha, _ = github_load_data(gh_cfg)
         ok, new_sha, gh_msg = github_save_data(gh_cfg, data, sha)
         if ok:
             st.session_state["github_sha"] = new_sha
@@ -512,10 +552,6 @@ def fetch_stock_price(ticker: str, fallback_price: float) -> tuple:
 
 @st.cache_data(ttl=1800, show_spinner=False)
 def fetch_ticker_period_returns(ticker: str) -> dict:
-    """
-    Yahoo Finance 일봉(range=1y&interval=1d)에서 최근 1개월(21거래일), 3개월(63거래일),
-    연초 대비(YTD), 1년 주가 수익률(%) 계산
-    """
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
         "Accept": "application/json",
@@ -539,7 +575,6 @@ def fetch_ticker_period_returns(ticker: str) -> dict:
             latest_dt, latest_p = pts[-1]
             cur_year = latest_dt.year
 
-            # 1M (~30일 전), 3M (~90일 전), YTD (올해 첫 거래일), 1Y (가장 오래된 데이터)
             dt_1m = latest_dt - timedelta(days=30)
             dt_3m = latest_dt - timedelta(days=90)
 
@@ -559,10 +594,6 @@ def fetch_ticker_period_returns(ticker: str) -> dict:
 
 
 def compute_benchmark_and_portfolio_returns(data: dict, fx_rate: float) -> dict:
-    """
-    1) 매수 단가 없이도 즉시 계산되는 보유 비중 가중 기간별(1M, 3M, YTD, 1Y) 수익률 vs S&P 500(^GSPC) & KOSPI(^KS11)
-    2) 평단가(avg_price > 0)가 입력된 종목들의 실제 원금 대비 수익률(%) 및 평가손익(원)
-    """
     weighted_sums = {"1M": 0.0, "3M": 0.0, "YTD": 0.0, "1Y": 0.0}
     weight_totals = {"1M": 0.0, "3M": 0.0, "YTD": 0.0, "1Y": 0.0}
 
@@ -626,14 +657,12 @@ def compute_benchmark_and_portfolio_returns(data: dict, fx_rate: float) -> dict:
 
 
 def analyze_portfolio_pros_cons(calc: dict) -> tuple:
-    """현재 자산 배분과 종목 비중을 기반으로 포트폴리오의 장점(강점)과 단점(보완점)을 실시간 진단"""
     strengths = []
     weaknesses = []
 
     total_asset = calc["total_asset_krw"] or 1
     stock_total = calc["stock_total_krw"] or 1
     re_pct = calc["re_total_krw"] / total_asset * 100
-    stock_pct = calc["stock_total_krw"] / total_asset * 100
     cash_pct = calc["cash_total_krw"] / total_asset * 100
     us_stock_pct = calc["us_total_krw"] / stock_total * 100
 
@@ -652,7 +681,6 @@ def analyze_portfolio_pros_cons(calc: dict) -> tuple:
     gold_krw = sum(r["원화환산액"] for r in rows if "GLDM" in r["티커"].upper() or "411060" in r["티커"])
     gold_pct = gold_krw / stock_total * 100
 
-    # 장점 분석
     if div_pct >= 30:
         strengths.append(f"**안정적 배당성장 현금흐름:** 주식 내 배당주·배당 ETF 비중이 **{div_pct:.1f}%**로 하락장 방어력과 꾸준한 현금 인컴이 우수합니다.")
     if index_pct >= 15:
@@ -662,7 +690,6 @@ def analyze_portfolio_pros_cons(calc: dict) -> tuple:
     if gold_pct > 0 or calc["cash_total_krw"] > 0:
         strengths.append(f"**안전판(현금·금) 확보:** CMA 현금({calc['cash_total_krw']/1e4:,.0f}만 원)과 금 ETF(GLDM)를 함께 보유해 급락 시 추가 매수 여력을 갖추고 있습니다.")
 
-    # 단점(보완점) 분석
     if top2_sum_pct >= 45 and len(rows) >= 2:
         weaknesses.append(f"**상위 2개 종목 집중도 높음:** {rows[0]['종목명']}({rows[0]['비중(%)']}%)과 {rows[1]['종목명']}({rows[1]['비중(%)']}%) 합산 비중이 **{top2_sum_pct:.1f}%**로 특정 테마·반도체 업황 변동에 민감합니다.")
     elif top1 and top1["비중(%)"] >= 28:
@@ -1101,7 +1128,6 @@ with st.expander("🧭 포트폴리오 장/단점 진단 & 시장 대비 수익�
     ]
     st.dataframe(pd.DataFrame(comp_rows), use_container_width=True, hide_index=True)
 
-    # 평단가(avg_price)를 입력한 종목이 있는 경우 실제 원금 대비 수익률도 함께 표시
     if bench["cost_stock_rows"]:
         st.markdown(
             f"##### 💵 평단가 입력 종목 실제 투자원금 대비 누적 성과: **{bench['actual_total_pct']:+.2f}%** ({bench['actual_total_pnl']:+,}원)"
@@ -1624,9 +1650,3 @@ with tab_month:
         mime="application/json",
         use_container_width=True,
     )
-'''
-
-with open("app.py", "w", encoding="utf-8") as f:
-    f.write(updated_app_code)
-
-print("Successfully generated hybrid app.py, length:", len(updated_app_code))
