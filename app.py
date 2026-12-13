@@ -1080,6 +1080,56 @@ def format_dps_value(val: float, currency: str) -> str:
     return f"{val:,.0f}원"
 
 
+def compute_current_after_tax_dividend_krw(data: dict, fx_rate: float, isa_tax_free_limit: int = 2_000_000) -> tuple:
+    """현재 보유 종목 및 공시 배당금(TTM) 기준 연간 세전/세후 배당금(원) 계산"""
+    div_tracking = data.get("dividend_tracking", {})
+    stocks = data.get("stocks", [])
+    if not div_tracking or not stocks:
+        return 0, 0
+
+    now = datetime.now()
+    cutoff_abs_month = (now.year * 12 + now.month) - 11
+
+    ttm_dps_map = {}
+    for ticker, t_info in div_tracking.items():
+        hist = t_info.get("history", [])
+        ttm_sum = sum(
+            float(ev.get("dps", 0))
+            for ev in hist
+            if (int(ev.get("year", 0)) * 12 + int(ev.get("month", 0))) >= cutoff_abs_month
+        )
+        if ttm_sum <= 0 and hist:
+            prev_yr = now.year - 1
+            ttm_sum = sum(float(ev.get("dps", 0)) for ev in hist if int(ev.get("year", 0)) == prev_yr)
+        ttm_dps_map[ticker] = ttm_sum
+
+    acc_gross = {}
+    for s in stocks:
+        ticker = (s.get("ticker") or "").strip()
+        shares = float(s.get("shares", 0))
+        curr = s.get("currency", "USD").upper()
+        fx_mult = fx_rate if curr == "USD" else 1.0
+        ttm_dps = ttm_dps_map.get(ticker, 0.0)
+        gross_krw = round(shares * ttm_dps * fx_mult)
+        acc = (s.get("account") or "미지정 계좌").strip()
+        acc_gross[acc] = acc_gross.get(acc, 0) + gross_krw
+
+    total_gross = 0
+    total_net = 0
+    for acc, gross in acc_gross.items():
+        total_gross += gross
+        acc_u = acc.upper()
+        if any(k in acc_u for k in ["연금", "IRP", "RIA", "DC", "DB"]):
+            tax = 0
+        elif "ISA" in acc_u:
+            tax = round(max(0, gross - isa_tax_free_limit) * 0.099)
+        else:
+            tax = round(gross * 0.154)
+        total_net += (gross - tax)
+
+    return total_gross, total_net
+
+
 def render_dividend_tax_analysis(data: dict, fx_rate: float) -> None:
     """계좌별 세후 예상 배당금 및 부부 합산·개인별 금융소득종합과세(연 2,000만 원) 한도 게이지"""
     st.divider()
@@ -1336,7 +1386,6 @@ def render_rebalancing_calculator(data: dict, calc: dict, fx_rate: float) -> Non
     raw_sum = float(edited_df["입력비중(%)"].sum())
     rem_pct = round(100.0 - raw_sum, 2)
 
-    # 자동 100% 보정 컨트롤 영역
     c_auto1, c_auto2, c_auto3, c_auto4 = st.columns([1.3, 1.3, 1.3, 0.9])
     with c_auto1:
         item_names = [f"{r['종목명']} ({r['티커']})" for _, r in edited_df.iterrows()]
@@ -1395,7 +1444,6 @@ def render_rebalancing_calculator(data: dict, calc: dict, fx_rate: float) -> Non
     else:
         st.warning(f"현재 입력 합계: **{raw_sum:.1f}%** (**{abs(rem_pct):.1f}%** 초과 — 위 '비율 유지 100% 자동 환산' 버튼을 누르면 바로 맞춰집니다)")
 
-    # 리밸런싱 계산 (입력 합계가 100%가 아니어도 자동으로 100% 정규화하여 즉시 산출)
     st.divider()
     st.markdown("#### 2) 리밸런싱 매수·매도 수량 산출 결과 (자동 100% 비율 적용)")
 
@@ -1503,7 +1551,6 @@ def render_rebalancing_calculator(data: dict, calc: dict, fx_rate: float) -> Non
 
     st.dataframe(pd.DataFrame(order_rows), use_container_width=True, hide_index=True)
 
-    # 현재 비중 vs 적용 목표 비중 비교 차트
     fig_rb = go.Figure()
     fig_rb.add_trace(go.Bar(
         x=[it["name"] for it in items],
@@ -1524,6 +1571,187 @@ def render_rebalancing_calculator(data: dict, calc: dict, fx_rate: float) -> Non
         margin=dict(t=20, b=20, l=20, r=20),
     )
     st.plotly_chart(fig_rb, use_container_width=True)
+
+
+# --- 은퇴 현금흐름 복리 시뮬레이터 렌더링 ---
+def render_retirement_simulator(data: dict, calc: dict, fx_rate: float) -> None:
+    st.subheader("🔮 은퇴 현금흐름 복리 시뮬레이터")
+    st.caption("현재 보유 주식 자산과 세후 배당수익률을 초기값으로 자동 연동하여, 배당 재투자(DRIP)와 월 적립에 따른 은퇴 시점 자산 및 세후 월 배당금 성장을 시뮬레이션합니다.")
+
+    stock_krw = int(calc["stock_total_krw"])
+    cash_krw = int(calc["cash_total_krw"])
+    _, net_div_krw = compute_current_after_tax_dividend_krw(data, fx_rate)
+
+    detected_net_yield = round((net_div_krw / stock_krw * 100), 2) if (stock_krw > 0 and net_div_krw > 0) else 2.80
+
+    c_base1, c_base2, c_base3 = st.columns(3)
+    with c_base1:
+        include_cash_start = st.checkbox("시작 원금에 CMA 현금 포함", value=True)
+        init_capital_krw = stock_krw + (cash_krw if include_cash_start else 0)
+        st.info(f"시뮬레이션 시작 원금: **{init_capital_krw / 1e8:.2f}억 원**")
+    with c_base2:
+        price_growth_pct = st.slider("연평균 주가(자본) 상승률 (%)", min_value=0.0, max_value=15.0, value=6.0, step=0.5)
+        init_net_yield_pct = st.slider(
+            "초기 세후 배당수익률 (%)",
+            min_value=0.5,
+            max_value=10.0,
+            value=min(10.0, max(0.5, detected_net_yield)),
+            step=0.1,
+            help="공시 배당 수집 시 현재 포트폴리오의 실제 세후 배당수익률이 자동 반영됩니다.",
+        )
+    with c_base3:
+        div_growth_pct = st.slider("연평균 배당 성장률 (%)", min_value=0.0, max_value=15.0, value=7.0, step=0.5)
+        inflation_pct = st.slider("예상 연 물가상승률 (% · 실질 구매력 계산용)", min_value=0.0, max_value=6.0, value=2.5, step=0.5)
+
+    c_inp1, c_inp2, c_inp3, c_inp4 = st.columns(4)
+    with c_inp1:
+        years_to_retire = st.slider("은퇴까지 투자 기간 (년)", min_value=1, max_value=30, value=10, step=1)
+    with c_inp2:
+        monthly_contrib_man = st.number_input("월 추가 적립금 (만 원)", min_value=0, value=300, step=50)
+    with c_inp3:
+        drip_ratio_pct = st.slider("은퇴 전 배당 재투자율 (%)", min_value=0, max_value=100, value=100, step=10)
+    with c_inp4:
+        target_monthly_man = st.number_input("은퇴 목표 월 생활비 (세후 / 만 원)", min_value=100, value=600, step=50)
+
+    use_real_value = st.checkbox("물가상승률을 차감한 '현재 가치(실질 구매력)' 기준으로 결과 보기", value=False)
+
+    # 연도별 복리 시뮬레이션 (배당 재투자 적용 vs 미적용 비교)
+    r_price = price_growth_pct / 100.0
+    r_div_g = div_growth_pct / 100.0
+    r_inf = inflation_pct / 100.0
+    drip_ratio = drip_ratio_pct / 100.0
+    annual_contrib_krw = int(monthly_contrib_man) * 10_000 * 12
+    target_monthly_krw = int(target_monthly_man) * 10_000
+
+    cap_drip = float(init_capital_krw)
+    div_drip = cap_drip * (init_net_yield_pct / 100.0)
+
+    cap_nodrip = float(init_capital_krw)
+    div_nodrip = cap_nodrip * (init_net_yield_pct / 100.0)
+
+    base_year = datetime.now().year
+    sim_rows = []
+    freedom_year = None
+
+    for yr_idx in range(0, years_to_retire + 1):
+        cal_year = base_year + yr_idx
+        deflator = ((1.0 + r_inf) ** yr_idx) if use_real_value else 1.0
+
+        disp_cap_drip = cap_drip / deflator
+        disp_div_drip = div_drip / deflator
+        disp_mo_drip = disp_div_drip / 12.0
+
+        disp_cap_nodrip = cap_nodrip / deflator
+        disp_mo_nodrip = (div_nodrip / deflator) / 12.0
+
+        cover_pct = (disp_mo_drip / target_monthly_krw * 100.0) if target_monthly_krw > 0 else 0.0
+        if freedom_year is None and disp_mo_drip >= target_monthly_krw:
+            freedom_year = cal_year
+
+        sim_rows.append({
+            "경과": f"{yr_idx}년차",
+            "연도": f"{cal_year}년",
+            "재투자_자산_원": round(disp_cap_drip),
+            "재투자_연배당_원": round(disp_div_drip),
+            "재투자_월배당_원": round(disp_mo_drip),
+            "미재투자_자산_원": round(disp_cap_nodrip),
+            "미재투자_월배당_원": round(disp_mo_nodrip),
+            "목표생활비_충당률": round(cover_pct, 1),
+        })
+
+        # 다음 해로 복리 이월
+        cur_yield_on_price = (div_drip / cap_drip) if cap_drip > 0 else (init_net_yield_pct / 100.0)
+        reinvested_div = div_drip * drip_ratio
+        new_inflow_drip = annual_contrib_krw + reinvested_div
+        cap_drip = cap_drip * (1.0 + r_price) + new_inflow_drip
+        div_drip = div_drip * (1.0 + r_div_g) + new_inflow_drip * cur_yield_on_price
+
+        cur_yield_nodrip = (div_nodrip / cap_nodrip) if cap_nodrip > 0 else (init_net_yield_pct / 100.0)
+        cap_nodrip = cap_nodrip * (1.0 + r_price) + annual_contrib_krw
+        div_nodrip = div_nodrip * (1.0 + r_div_g) + annual_contrib_krw * cur_yield_nodrip
+
+    final_row = sim_rows[-1]
+    drip_bonus_krw = final_row["재투자_자산_원"] - final_row["미재투자_자산_원"]
+    value_tag = "실질 현재가치 기준" if use_real_value else "명목 미래가치 기준"
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric(
+        f"{years_to_retire}년 후 예상 금융자산 ({value_tag})",
+        f"{final_row['재투자_자산_원'] / 1e8:.2f}억 원",
+        f"배당 재투자 효과 +{drip_bonus_krw / 1e8:.2f}억 원" if drip_ratio > 0 else "배당 미재투자",
+    )
+    m2.metric(
+        f"{years_to_retire}년 후 예상 세후 월 배당금",
+        f"{final_row['재투자_월배당_원'] / 1e4:,.0f}만 원",
+        f"연간 {final_row['재투자_연배당_원'] / 1e4:,.0f}만 원",
+    )
+    m3.metric(
+        "은퇴 목표 생활비 충당률",
+        f"{final_row['목표생활비_충당률']:.1f}%",
+        f"목표 월 {target_monthly_man:,}만 원 대비",
+    )
+    m4.metric(
+        "배당만으로 생활비 100% 달성 시점",
+        f"{freedom_year}년" if freedom_year else f"{years_to_retire}년 이후",
+        "경제적 자유 도달 예상" if freedom_year else "기간/적립금 상향 시 단축",
+    )
+
+    # 2중 차트: 좌측 금융자산 추이 / 우측 세후 월 배당금 추이
+    c_ch1, c_ch2 = st.columns(2)
+    x_years = [r["연도"] for r in sim_rows]
+
+    with c_ch1:
+        st.markdown(f"##### 📈 연도별 금융자산 복리 성장 추이 ({value_tag})")
+        fig_cap = go.Figure()
+        fig_cap.add_trace(go.Scatter(
+            x=x_years,
+            y=[round(r["재투자_자산_원"] / 1e8, 2) for r in sim_rows],
+            mode="lines+markers",
+            name=f"배당 {drip_ratio_pct}% 재투자 시 (억 원)",
+            line=dict(color="#16a34a", width=3),
+        ))
+        fig_cap.add_trace(go.Scatter(
+            x=x_years,
+            y=[round(r["미재투자_자산_원"] / 1e8, 2) for r in sim_rows],
+            mode="lines+markers",
+            name="배당 미재투자 시 (억 원)",
+            line=dict(color="#94a3b8", width=2, dash="dash"),
+        ))
+        fig_cap.update_layout(height=320, yaxis=dict(title="금융자산 (억 원)"), margin=dict(t=15, b=15, l=15, r=15))
+        st.plotly_chart(fig_cap, use_container_width=True)
+
+    with c_ch2:
+        st.markdown(f"##### 💵 연도별 세후 월 배당 현금흐름 ({value_tag})")
+        fig_mo = go.Figure()
+        fig_mo.add_trace(go.Bar(
+            x=x_years,
+            y=[round(r["재투자_월배당_원"] / 1e4, 1) for r in sim_rows],
+            name="예상 세후 월 배당금 (만 원)",
+            marker_color="#2563eb",
+        ))
+        fig_mo.add_trace(go.Scatter(
+            x=x_years,
+            y=[target_monthly_man for _ in sim_rows],
+            mode="lines",
+            name=f"은퇴 목표 월 생활비 ({target_monthly_man:,}만 원)",
+            line=dict(color="#dc2626", width=2, dash="dot"),
+        ))
+        fig_mo.update_layout(height=320, yaxis=dict(title="월 현금흐름 (만 원)"), margin=dict(t=15, b=15, l=15, r=15))
+        st.plotly_chart(fig_mo, use_container_width=True)
+
+    st.markdown("#### 연도별 시뮬레이션 상세 표")
+    disp_sim_df = pd.DataFrame(sim_rows)
+    disp_sim_df["예상 금융자산 (재투자)"] = disp_sim_df["재투자_자산_원"].map(lambda x: f"{x / 1e8:.2f}억 원 ({x:,}원)")
+    disp_sim_df["세후 연배당금"] = disp_sim_df["재투자_연배당_원"].map(lambda x: f"{x:,}원")
+    disp_sim_df["세후 월배당금"] = disp_sim_df["재투자_월배당_원"].map(lambda x: f"{x:,}원")
+    disp_sim_df["미재투자 시 월배당"] = disp_sim_df["미재투자_월배당_원"].map(lambda x: f"{x:,}원")
+    disp_sim_df["목표 생활비 충당률"] = disp_sim_df["목표생활비_충당률"].map(lambda x: f"{x:.1f}%")
+
+    st.dataframe(
+        disp_sim_df[["경과", "연도", "예상 금융자산 (재투자)", "세후 연배당금", "세후 월배당금", "미재투자 시 월배당", "목표 생활비 충당률"]],
+        use_container_width=True,
+        hide_index=True,
+    )
 
 
 # ================= 메인 UI =================
@@ -1648,10 +1876,11 @@ with st.expander("🧭 포트폴리오 실시간 강점 · 보완점 진단", ex
         for item_txt in weaknesses:
             st.warning(item_txt)
 
-tab_dash, tab_div, tab_rebal, tab_stock, tab_re_cash, tab_acc, tab_month = st.tabs([
+tab_dash, tab_div, tab_rebal, tab_retire, tab_stock, tab_re_cash, tab_acc, tab_month = st.tabs([
     "📈 리포트 & 차트",
     "💰 배당 일정 & 성장 분석",
     "⚖️ 목표 비중 & 리밸런싱",
+    "🔮 은퇴 현금흐름 시뮬레이터",
     "💹 주식 추가/수정/매도",
     "🏠 부동산·CMA 관리",
     "🏦 계좌 Tracking",
@@ -1917,6 +2146,10 @@ with tab_div:
 # ================= 목표 비중 & 리밸런싱 계산기 탭 =================
 with tab_rebal:
     render_rebalancing_calculator(data, calc, fx_rate)
+
+# ================= 은퇴 현금흐름 복리 시뮬레이터 탭 =================
+with tab_retire:
+    render_retirement_simulator(data, calc, fx_rate)
 
 with tab_stock:
     st.subheader("기존 보유 종목·계좌 수정")
