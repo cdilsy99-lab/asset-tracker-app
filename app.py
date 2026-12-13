@@ -2,9 +2,8 @@ import base64
 import json
 import os
 import re
-import time
 from datetime import datetime, timedelta, timezone
-from urllib.error import HTTPError, URLError
+from urllib.error import URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
@@ -46,20 +45,20 @@ DEFAULT_PORTFOLIO = {
         }
     ],
     "stocks": [
-        {"ticker": "SCHD", "name": "SCHD", "market": "US", "shares": 8900, "price": 34.35, "avg_price": 0.0, "currency": "USD", "account": "유안타증권 (일반)"},
-        {"ticker": "DGRO", "name": "DGRO", "market": "US", "shares": 1329, "price": 78.12, "avg_price": 0.0, "currency": "USD", "account": "유안타증권 (일반)"},
-        {"ticker": "VOO", "name": "VOO", "market": "US", "shares": 110, "price": 646.73, "avg_price": 0.0, "currency": "USD", "account": "유안타증권 (일반)"},
-        {"ticker": "IVV", "name": "IVV", "market": "US", "shares": 38, "price": 706.65, "avg_price": 0.0, "currency": "USD", "account": "유안타증권 (일반)"},
-        {"ticker": "VIG", "name": "VIG", "market": "US", "shares": 40, "price": 238.74, "avg_price": 0.0, "currency": "USD", "account": "유안타증권 (일반)"},
-        {"ticker": "O", "name": "리얼티인컴 (O)", "market": "US", "shares": 179, "price": 58.6, "avg_price": 0.0, "currency": "USD", "account": "유안타증권 (일반)"},
-        {"ticker": "ABBV", "name": "애브비 (ABBV)", "market": "US", "shares": 47, "price": 293.04, "avg_price": 0.0, "currency": "USD", "account": "유안타증권 (일반)"},
-        {"ticker": "XOM", "name": "엑슨모빌 (XOM)", "market": "US", "shares": 57, "price": 161.01, "avg_price": 0.0, "currency": "USD", "account": "유안타증권 (일반)"},
-        {"ticker": "PG", "name": "P&G (PG)", "market": "US", "shares": 8, "price": 173.73, "avg_price": 0.0, "currency": "USD", "account": "유안타증권 (일반)"},
-        {"ticker": "GLDM", "name": "GLDM", "market": "US", "shares": 120, "price": 73.01, "avg_price": 0.0, "currency": "USD", "account": "유안타증권 (일반)"},
-        {"ticker": "069500.KS", "name": "KODEX 200", "market": "KR", "shares": 2883, "price": 78885, "avg_price": 0.0, "currency": "KRW", "account": "유안타증권 (일반/ISA/RIA) + 하나증권"},
-        {"ticker": "000660.KS", "name": "SK하이닉스", "market": "KR", "shares": 235, "price": 1165000, "avg_price": 0.0, "currency": "KRW", "account": "하나증권 + 한투 + 우리사주"},
-        {"ticker": "082740.KS", "name": "한화엔진", "market": "KR", "shares": 1, "price": 26750, "avg_price": 0.0, "currency": "KRW", "account": "하나증권 (일반)"},
-        {"ticker": "003470.KS", "name": "유안타증권", "market": "KR", "shares": 2, "price": 4095, "avg_price": 0.0, "currency": "KRW", "account": "하나증권 (일반)"},
+        {"ticker": "SCHD", "name": "SCHD", "market": "US", "shares": 8900, "price": 34.35, "currency": "USD", "account": "유안타증권 (일반)"},
+        {"ticker": "DGRO", "name": "DGRO", "market": "US", "shares": 1329, "price": 78.12, "currency": "USD", "account": "유안타증권 (일반)"},
+        {"ticker": "VOO", "name": "VOO", "market": "US", "shares": 110, "price": 646.73, "currency": "USD", "account": "유안타증권 (일반)"},
+        {"ticker": "IVV", "name": "IVV", "market": "US", "shares": 38, "price": 706.65, "currency": "USD", "account": "유안타증권 (일반)"},
+        {"ticker": "VIG", "name": "VIG", "market": "US", "shares": 40, "price": 238.74, "currency": "USD", "account": "유안타증권 (일반)"},
+        {"ticker": "O", "name": "리얼티인컴 (O)", "market": "US", "shares": 179, "price": 58.6, "currency": "USD", "account": "유안타증권 (일반)"},
+        {"ticker": "ABBV", "name": "애브비 (ABBV)", "market": "US", "shares": 47, "price": 293.04, "currency": "USD", "account": "유안타증권 (일반)"},
+        {"ticker": "XOM", "name": "엑슨모빌 (XOM)", "market": "US", "shares": 57, "price": 161.01, "currency": "USD", "account": "유안타증권 (일반)"},
+        {"ticker": "PG", "name": "P&G (PG)", "market": "US", "shares": 8, "price": 173.73, "currency": "USD", "account": "유안타증권 (일반)"},
+        {"ticker": "GLDM", "name": "GLDM", "market": "US", "shares": 120, "price": 73.01, "currency": "USD", "account": "유안타증권 (일반)"},
+        {"ticker": "069500.KS", "name": "KODEX 200", "market": "KR", "shares": 2883, "price": 78885, "currency": "KRW", "account": "유안타증권 (일반/ISA/RIA) + 하나증권"},
+        {"ticker": "000660.KS", "name": "SK하이닉스", "market": "KR", "shares": 235, "price": 1165000, "currency": "KRW", "account": "하나증권 + 한투 + 우리사주"},
+        {"ticker": "082740.KS", "name": "한화엔진", "market": "KR", "shares": 1, "price": 26750, "currency": "KRW", "account": "하나증권 (일반)"},
+        {"ticker": "003470.KS", "name": "유안타증권", "market": "KR", "shares": 2, "price": 4095, "currency": "KRW", "account": "하나증권 (일반)"},
     ],
     "monthly_history": [
         {"month": "26/12", "total_krw": 2997187501, "dividend_krw": None}
@@ -161,8 +160,6 @@ def sanitize_portfolio_accounts(data: dict) -> dict:
         acc = (s.get("account") or "").strip()
         if acc.isdigit():
             s["account"] = "미지정 계좌"
-        if "avg_price" not in s or s["avg_price"] is None:
-            s["avg_price"] = 0.0
     customs = data.get("custom_accounts", [])
     data["custom_accounts"] = [c.strip() for c in customs if is_valid_account_name(c)]
     if "dividend_tracking" not in data or not isinstance(data["dividend_tracking"], dict):
@@ -217,6 +214,7 @@ def resolve_kr_ticker(user_input: str, default_suffix: str = "KS") -> tuple:
 
 # --- 전체 자산 월별 Trend 누적 & 1년 초과 연도 압축 로직 ---
 def parse_month_key(m_str: str) -> tuple:
+    """'26/12' 또는 '2026-12' -> (2026, 12) 튜플 반환"""
     s = str(m_str or "").strip()
     if "/" in s:
         parts = s.split("/")
@@ -321,7 +319,7 @@ def build_asset_trend_series(history_list: list) -> tuple:
     return x_labels, y_vals, text_vals
 
 
-# --- GitHub Private Repo 실시간 양방향 동기화 모듈 (HTTP 409 Conflict 자동 복구 내장) ---
+# --- GitHub Private Repo 실시간 양방향 동기화 모듈 (PC <-> 모바일 공통 저장소) ---
 def get_github_config() -> dict:
     try:
         if "github" in st.secrets:
@@ -347,40 +345,13 @@ def get_github_config() -> dict:
     return {}
 
 
-def github_get_latest_sha(cfg: dict) -> str:
-    """저장 직전에 GitHub 원격 저장소의 최신 파일 sha를 실시간 조회 (캐시 방지를 위해 타임스탬프 쿼리 포함)"""
-    ts_nonce = int(time.time() * 1000)
-    api_url = f"https://api.github.com/repos/{cfg['repo']}/contents/{cfg['path']}?ref={cfg['branch']}&_t={ts_nonce}"
-    req = Request(
-        api_url,
-        headers={
-            "Authorization": f"Bearer {cfg['token']}",
-            "Accept": "application/vnd.github+json",
-            "Cache-Control": "no-cache",
-            "User-Agent": "AssetTrackerApp",
-        },
-    )
-    try:
-        with urlopen(req, timeout=6) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-            return payload.get("sha", "")
-    except HTTPError as e:
-        if e.code == 404:
-            return ""
-        raise
-    except Exception:
-        return ""
-
-
 def github_load_data(cfg: dict) -> tuple:
-    ts_nonce = int(time.time() * 1000)
-    api_url = f"https://api.github.com/repos/{cfg['repo']}/contents/{cfg['path']}?ref={cfg['branch']}&_t={ts_nonce}"
+    api_url = f"https://api.github.com/repos/{cfg['repo']}/contents/{cfg['path']}?ref={cfg['branch']}"
     req = Request(
         api_url,
         headers={
             "Authorization": f"Bearer {cfg['token']}",
             "Accept": "application/vnd.github+json",
-            "Cache-Control": "no-cache",
             "User-Agent": "AssetTrackerApp",
         },
     )
@@ -396,62 +367,37 @@ def github_load_data(cfg: dict) -> tuple:
         return None, "", f"GitHub 불러오기 실패 ({e})"
 
 
-def github_save_data(cfg: dict, data: dict, sha: str = "", max_retries: int = 3) -> tuple:
-    """
-    저장 직전 항상 최신 sha를 GitHub에서 조회하고,
-    동시 커밋 등으로 HTTP 409 Conflict 발생 시 최신 sha를 다시 받아 최대 3회 자동 재시도합니다.
-    """
+def github_save_data(cfg: dict, data: dict, sha: str = "") -> tuple:
     api_url = f"https://api.github.com/repos/{cfg['repo']}/contents/{cfg['path']}"
     sanitize_portfolio_accounts(data)
     if "monthly_history" in data:
         data["monthly_history"] = compact_monthly_history(data["monthly_history"])
     raw_bytes = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
-    encoded_content = base64.b64encode(raw_bytes).decode("ascii")
-
-    # 1차 시도 전 원격 최신 sha를 우선 조회하여 409 충돌 원천 차단
-    latest_sha = github_get_latest_sha(cfg) or sha
-
-    last_err = ""
-    for attempt in range(max_retries):
-        if attempt > 0:
-            time.sleep(0.4 * attempt)
-            latest_sha = github_get_latest_sha(cfg)
-
-        body = {
-            "message": f"Update portfolio ({datetime.now().strftime('%Y-%m-%d %H:%M')})",
-            "content": encoded_content,
-            "branch": cfg["branch"],
-        }
-        if latest_sha:
-            body["sha"] = latest_sha
-
-        req = Request(
-            api_url,
-            data=json.dumps(body).encode("utf-8"),
-            method="PUT",
-            headers={
-                "Authorization": f"Bearer {cfg['token']}",
-                "Accept": "application/vnd.github+json",
-                "Content-Type": "application/json",
-                "User-Agent": "AssetTrackerApp",
-            },
-        )
-        try:
-            with urlopen(req, timeout=8) as resp:
-                res_payload = json.loads(resp.read().decode("utf-8"))
-                new_sha = res_payload.get("content", {}).get("sha", latest_sha)
-                return True, new_sha, "PC·모바일 클라우드 저장 완료"
-        except HTTPError as e:
-            last_err = f"HTTP Error {e.code}: {e.reason}"
-            if e.code in (409, 422):
-                # 버전 충돌 시 루프를 돌며 최신 sha를 다시 받아 자동 재시도
-                continue
-            return False, latest_sha, f"GitHub 저장 오류: {last_err}"
-        except Exception as e:
-            last_err = str(e)
-            return False, latest_sha, f"GitHub 저장 오류: {last_err}"
-
-    return False, latest_sha, f"GitHub 저장 오류 (재시도 초과): {last_err}"
+    body = {
+        "message": f"Update portfolio ({datetime.now().strftime('%Y-%m-%d %H:%M')})",
+        "content": base64.b64encode(raw_bytes).decode("ascii"),
+        "branch": cfg["branch"],
+    }
+    if sha:
+        body["sha"] = sha
+    req = Request(
+        api_url,
+        data=json.dumps(body).encode("utf-8"),
+        method="PUT",
+        headers={
+            "Authorization": f"Bearer {cfg['token']}",
+            "Accept": "application/vnd.github+json",
+            "Content-Type": "application/json",
+            "User-Agent": "AssetTrackerApp",
+        },
+    )
+    try:
+        with urlopen(req, timeout=8) as resp:
+            res_payload = json.loads(resp.read().decode("utf-8"))
+            new_sha = res_payload.get("content", {}).get("sha", sha)
+            return True, new_sha, "PC·모바일 클라우드 저장 완료"
+    except Exception as e:
+        return False, sha, f"GitHub 저장 오류: {e}"
 
 
 def load_portfolio_state() -> None:
@@ -506,6 +452,8 @@ def persist_portfolio_state(data: dict) -> str:
     gh_cfg = get_github_config()
     if gh_cfg:
         sha = st.session_state.get("github_sha", "")
+        if not sha:
+            _, sha, _ = github_load_data(gh_cfg)
         ok, new_sha, gh_msg = github_save_data(gh_cfg, data, sha)
         if ok:
             st.session_state["github_sha"] = new_sha
@@ -516,7 +464,7 @@ def persist_portfolio_state(data: dict) -> str:
     return status
 
 
-# --- 실시간 환율 / 주식 / 기간 수익률 벤치마크 / 배당 공식 기록 자동 Tracking / 부동산 시세 조회 ---
+# --- 실시간 환율 / 주식 / 배당 공식 기록 자동 Tracking / 부동산 시세 조회 ---
 def fetch_latest_fx_usd_krw(fallback_fx: float) -> tuple:
     urls = [
         "https://query1.finance.yahoo.com/v8/finance/chart/KRW=X?range=1d&interval=1m",
@@ -539,7 +487,7 @@ def fetch_latest_fx_usd_krw(fallback_fx: float) -> tuple:
 
 def fetch_stock_price(ticker: str, fallback_price: float) -> tuple:
     try:
-        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(ticker)}?range=1d&interval=1m"
+        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}?range=1d&interval=1m"
         with urlopen(url, timeout=4) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
             price = payload["chart"]["result"][0]["meta"].get("regularMarketPrice")
@@ -550,165 +498,8 @@ def fetch_stock_price(ticker: str, fallback_price: float) -> tuple:
     return float(fallback_price), "저장 단가"
 
 
-@st.cache_data(ttl=1800, show_spinner=False)
-def fetch_ticker_period_returns(ticker: str) -> dict:
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-        "Accept": "application/json",
-    }
-    try:
-        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(ticker)}?range=1y&interval=1d"
-        req = Request(url, headers=headers)
-        with urlopen(req, timeout=5) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-            res0 = payload.get("chart", {}).get("result", [{}])[0]
-            timestamps = res0.get("timestamp", [])
-            closes = res0.get("indicators", {}).get("quote", [{}])[0].get("close", [])
-            pts = []
-            for ts, c in zip(timestamps, closes):
-                if c is not None and float(c) > 0:
-                    dt = datetime.fromtimestamp(int(ts), tz=timezone.utc)
-                    pts.append((dt, float(c)))
-            if len(pts) < 2:
-                return {}
-
-            latest_dt, latest_p = pts[-1]
-            cur_year = latest_dt.year
-
-            dt_1m = latest_dt - timedelta(days=30)
-            dt_3m = latest_dt - timedelta(days=90)
-
-            p_1m = next((p for dt, p in pts if dt >= dt_1m), pts[0][1])
-            p_3m = next((p for dt, p in pts if dt >= dt_3m), pts[0][1])
-            p_ytd = next((p for dt, p in pts if dt.year == cur_year), pts[0][1])
-            p_1y = pts[0][1]
-
-            return {
-                "1M": (latest_p - p_1m) / p_1m * 100 if p_1m else None,
-                "3M": (latest_p - p_3m) / p_3m * 100 if p_3m else None,
-                "YTD": (latest_p - p_ytd) / p_ytd * 100 if p_ytd else None,
-                "1Y": (latest_p - p_1y) / p_1y * 100 if p_1y else None,
-            }
-    except Exception:
-        return {}
-
-
-def compute_benchmark_and_portfolio_returns(data: dict, fx_rate: float) -> dict:
-    weighted_sums = {"1M": 0.0, "3M": 0.0, "YTD": 0.0, "1Y": 0.0}
-    weight_totals = {"1M": 0.0, "3M": 0.0, "YTD": 0.0, "1Y": 0.0}
-
-    cost_total_krw = 0
-    eval_with_cost_krw = 0
-    cost_stock_rows = []
-
-    for s in data.get("stocks", []):
-        ticker = (s.get("ticker") or "").strip()
-        shares = float(s.get("shares", 0))
-        price = float(s.get("price", 0))
-        avg_p = float(s.get("avg_price") or 0)
-        curr = s.get("currency", "USD").upper()
-        fx_mult = fx_rate if curr == "USD" else 1.0
-        val_krw = shares * price * fx_mult
-
-        if ticker and val_krw > 0:
-            rets = fetch_ticker_period_returns(ticker)
-            for period in ("1M", "3M", "YTD", "1Y"):
-                r_val = rets.get(period)
-                if r_val is not None:
-                    weighted_sums[period] += val_krw * r_val
-                    weight_totals[period] += val_krw
-
-        if avg_p > 0 and shares > 0:
-            c_krw = round(shares * avg_p * fx_mult)
-            e_krw = round(val_krw)
-            pnl_krw = e_krw - c_krw
-            pnl_pct = (price - avg_p) / avg_p * 100
-            cost_total_krw += c_krw
-            eval_with_cost_krw += e_krw
-            cost_stock_rows.append({
-                "종목명": s.get("name", ticker),
-                "평단가": f"${avg_p:,.2f}" if curr == "USD" else f"{avg_p:,.0f}원",
-                "현재가": f"${price:,.2f}" if curr == "USD" else f"{price:,.0f}원",
-                "수익률": f"{pnl_pct:+.2f}%",
-                "평가손익(원)": f"{pnl_krw:+,}원",
-                "_pnl_pct": pnl_pct,
-            })
-
-    port_rets = {
-        p: (weighted_sums[p] / weight_totals[p]) if weight_totals[p] > 0 else None
-        for p in ("1M", "3M", "YTD", "1Y")
-    }
-    sp500_rets = fetch_ticker_period_returns("^GSPC")
-    kospi_rets = fetch_ticker_period_returns("^KS11")
-
-    actual_total_pct = ((eval_with_cost_krw - cost_total_krw) / cost_total_krw * 100) if cost_total_krw > 0 else None
-    actual_total_pnl = (eval_with_cost_krw - cost_total_krw) if cost_total_krw > 0 else 0
-
-    return {
-        "port_rets": port_rets,
-        "sp500_rets": sp500_rets,
-        "kospi_rets": kospi_rets,
-        "cost_total_krw": cost_total_krw,
-        "eval_with_cost_krw": eval_with_cost_krw,
-        "actual_total_pct": actual_total_pct,
-        "actual_total_pnl": actual_total_pnl,
-        "cost_stock_rows": cost_stock_rows,
-    }
-
-
-def analyze_portfolio_pros_cons(calc: dict) -> tuple:
-    strengths = []
-    weaknesses = []
-
-    total_asset = calc["total_asset_krw"] or 1
-    stock_total = calc["stock_total_krw"] or 1
-    re_pct = calc["re_total_krw"] / total_asset * 100
-    cash_pct = calc["cash_total_krw"] / total_asset * 100
-    us_stock_pct = calc["us_total_krw"] / stock_total * 100
-
-    rows = sorted(calc["stock_rows"], key=lambda x: x["원화환산액"], reverse=True)
-    top1 = rows[0] if rows else None
-    top2_sum_pct = sum(r["비중(%)"] for r in rows[:2])
-
-    div_tickers = {"SCHD", "DGRO", "VIG", "O", "ABBV", "XOM", "PG", "458730.KS"}
-    div_krw = sum(r["원화환산액"] for r in rows if r["티커"].upper() in div_tickers)
-    div_pct = div_krw / stock_total * 100
-
-    index_tickers = {"VOO", "IVV", "069500.KS", "360750.KS"}
-    index_krw = sum(r["원화환산액"] for r in rows if r["티커"].upper() in index_tickers)
-    index_pct = index_krw / stock_total * 100
-
-    gold_krw = sum(r["원화환산액"] for r in rows if "GLDM" in r["티커"].upper() or "411060" in r["티커"])
-    gold_pct = gold_krw / stock_total * 100
-
-    if div_pct >= 30:
-        strengths.append(f"**안정적 배당성장 현금흐름:** 주식 내 배당주·배당 ETF 비중이 **{div_pct:.1f}%**로 하락장 방어력과 꾸준한 현금 인컴이 우수합니다.")
-    if index_pct >= 15:
-        strengths.append(f"**한·미 대표 지수 코어 보유:** S&P500(VOO·IVV)과 KOSPI200(KODEX 200)이 **{index_pct:.1f}%**를 차지해 시장 평균 성장성을 안정적으로 추종합니다.")
-    if 40 <= us_stock_pct <= 75:
-        strengths.append(f"**글로벌 통화 분산 균형:** 미국({us_stock_pct:.1f}%)과 국내({100 - us_stock_pct:.1f}%) 주식 비중이 균형을 이루어 단일 국가 리스크가 완화됩니다.")
-    if gold_pct > 0 or calc["cash_total_krw"] > 0:
-        strengths.append(f"**안전판(현금·금) 확보:** CMA 현금({calc['cash_total_krw']/1e4:,.0f}만 원)과 금 ETF(GLDM)를 함께 보유해 급락 시 추가 매수 여력을 갖추고 있습니다.")
-
-    if top2_sum_pct >= 45 and len(rows) >= 2:
-        weaknesses.append(f"**상위 2개 종목 집중도 높음:** {rows[0]['종목명']}({rows[0]['비중(%)']}%)과 {rows[1]['종목명']}({rows[1]['비중(%)']}%) 합산 비중이 **{top2_sum_pct:.1f}%**로 특정 테마·반도체 업황 변동에 민감합니다.")
-    elif top1 and top1["비중(%)"] >= 28:
-        weaknesses.append(f"**단일 종목 편중 주의:** {top1['종목명']} 비중이 주식의 **{top1['비중(%)']}%**를 차지해 리밸런싱 기준선 관리가 필요합니다.")
-
-    if re_pct >= 50:
-        weaknesses.append(f"**부동산 비중 편중 ({re_pct:.1f}%):** 전체 자산의 절반 이상이 실물 부동산에 묶여 있어 즉시 현금화 가능한 유동성 비율({cash_pct:.1f}%)이 낮은 편입니다.")
-    if us_stock_pct >= 55:
-        weaknesses.append(f"**원/달러 환율 변동 노출:** 미국 자산 비중({us_stock_pct:.1f}%)이 높아 원화 강세(환율 하락) 구간에서는 원화 환산 평가액이 일시 축소될 수 있습니다.")
-
-    if not strengths:
-        strengths.append("**다자산 분산 구조:** 부동산·주식·현금성 자산으로 포트폴리오가 체계적으로 분산되어 있습니다.")
-    if not weaknesses:
-        weaknesses.append("**특이 편중 리스크 양호:** 현재 자산군 및 종목별 비중이 안정적인 분산 범위 내에 있습니다.")
-
-    return strengths, weaknesses
-
-
 def estimate_payment_date_from_ex(ex_date_str: str, is_kr: bool) -> str:
+    """배당락일(YYYY-MM-DD) 기준으로 실제 배당 수령일(US: 락일+약 10일, KR: 락일+약 30일) 계산"""
     try:
         dt = datetime.strptime(ex_date_str[:10], "%Y-%m-%d")
         offset_days = 30 if is_kr else 10
@@ -995,12 +786,6 @@ st.markdown(
       }
       .stTabs [data-baseweb="tab-list"] { gap: 6px; flex-wrap: wrap; }
       .stTabs [data-baseweb="tab"] { padding: 8px 14px; border-radius: 8px; font-weight: 600; }
-      .diag-box-pro {
-        background: #f0fdf4; border-left: 4px solid #16a34a; border-radius: 10px; padding: 14px 16px; height: 100%;
-      }
-      .diag-box-con {
-        background: #fef2f2; border-left: 4px solid #dc2626; border-radius: 10px; padding: 14px 16px; height: 100%;
-      }
     </style>
     """,
     unsafe_allow_html=True,
@@ -1040,7 +825,6 @@ with b1:
                         s["price"] = p
                         updated_cnt += 1
             div_ok, div_tot = sync_all_official_dividends(data)
-            fetch_ticker_period_returns.clear()
             msg = persist_portfolio_state(data)
             st.success(f"환율 {new_fx:,.2f}원 ({fx_src}) / 시세 {updated_cnt}종목 / 배당공시 {div_ok}/{div_tot}종목 갱신 완료 ({msg})")
             st.rerun()
@@ -1048,7 +832,6 @@ with b2:
     if st.button("☁️ 클라우드 새로고침", use_container_width=True):
         if "portfolio_data" in st.session_state:
             del st.session_state["portfolio_data"]
-        fetch_ticker_period_returns.clear()
         st.rerun()
 
 fx_rate = float(data["meta"].get("fx_usd_krw", 1325.955))
@@ -1059,83 +842,6 @@ k1.metric("전체 자산 합계", f"{calc['total_asset_krw']/1e8:.2f}억 원", f
 k2.metric("주식 자산 합계", f"{calc['stock_total_krw']/1e8:.2f}억 원", f"미국 {calc['us_total_krw']/1e8:.2f}억 / 국내 {calc['kr_total_krw']/1e8:.2f}억")
 k3.metric("부동산 / 현금(CMA)", f"{(calc['re_total_krw']+calc['cash_total_krw'])/1e8:.2f}억 원", f"부동산 {calc['re_total_krw']/1e8:.2f}억 + CMA {calc['cash_total_krw']/1e4:,.0f}만")
 k4.metric("적용 환율 (USD/KRW)", f"{fx_rate:,.2f}원", f"기준일: {data['meta'].get('baseline_date', '')}")
-
-# ================= 상단 핵심 브리핑: ① 시장 대비 수익률 비교 & ② 포트폴리오 장/단점 진단 =================
-with st.expander("🧭 포트폴리오 장/단점 진단 & 시장 대비 수익률 비교 (상단 브리핑)", expanded=True):
-    strengths, weaknesses = analyze_portfolio_pros_cons(calc)
-    c_pro, c_con = st.columns(2)
-    with c_pro:
-        pro_html = "<div class='diag-box-pro'><b>✅ 현재 포트폴리오 강점 (장점)</b><ul style='margin-top:6px; margin-bottom:0; padding-left:18px;'>"
-        for item in strengths:
-            item_html = re.sub(r"\*\*(.*?)\*\*", r"<b>\1</b>", item)
-            pro_html += f"<li style='margin-bottom:4px;'>{item_html}</li>"
-        pro_html += "</ul></div>"
-        st.markdown(pro_html, unsafe_allow_html=True)
-
-    with c_con:
-        con_html = "<div class='diag-box-con'><b>⚠️ 점검이 필요한 리스크 (보완점)</b><ul style='margin-top:6px; margin-bottom:0; padding-left:18px;'>"
-        for item in weaknesses:
-            item_html = re.sub(r"\*\*(.*?)\*\*", r"<b>\1</b>", item)
-            con_html += f"<li style='margin-bottom:4px;'>{item_html}</li>"
-        con_html += "</ul></div>"
-        st.markdown(con_html, unsafe_allow_html=True)
-
-    st.markdown("##### 📈 전체 시장 지수 대비 기간별 수익률 비교 (현재 보유 비중 가중 기준)")
-    bench = compute_benchmark_and_portfolio_returns(data, fx_rate)
-    p_r = bench["port_rets"]
-    sp_r = bench["sp500_rets"]
-    ks_r = bench["kospi_rets"]
-
-    def fmt_pct(val):
-        return f"{val:+.2f}%" if val is not None else "-"
-
-    def fmt_alpha(p_val, b_val):
-        if p_val is None or b_val is None:
-            return "-"
-        diff = p_val - b_val
-        icon = "🔵" if diff >= 0 else "🔴"
-        return f"{icon} {diff:+.2f}%p"
-
-    comp_rows = [
-        {
-            "구분": "내 주식 포트폴리오 (가중평균)",
-            "최근 1개월": fmt_pct(p_r.get("1M")),
-            "최근 3개월": fmt_pct(p_r.get("3M")),
-            "연초 대비 (YTD)": fmt_pct(p_r.get("YTD")),
-            "최근 1년": fmt_pct(p_r.get("1Y")),
-        },
-        {
-            "구분": "미국 S&P 500 지수 (^GSPC)",
-            "최근 1개월": fmt_pct(sp_r.get("1M")),
-            "최근 3개월": fmt_pct(sp_r.get("3M")),
-            "연초 대비 (YTD)": fmt_pct(sp_r.get("YTD")),
-            "최근 1년": fmt_pct(sp_r.get("1Y")),
-        },
-        {
-            "구분": "한국 KOSPI 지수 (^KS11)",
-            "최근 1개월": fmt_pct(ks_r.get("1M")),
-            "최근 3개월": fmt_pct(ks_r.get("3M")),
-            "연초 대비 (YTD)": fmt_pct(ks_r.get("YTD")),
-            "최근 1년": fmt_pct(ks_r.get("1Y")),
-        },
-        {
-            "구분": "S&P 500 대비 초과성과 (Alpha)",
-            "최근 1개월": fmt_alpha(p_r.get("1M"), sp_r.get("1M")),
-            "최근 3개월": fmt_alpha(p_r.get("3M"), sp_r.get("3M")),
-            "연초 대비 (YTD)": fmt_alpha(p_r.get("YTD"), sp_r.get("YTD")),
-            "최근 1년": fmt_alpha(p_r.get("1Y"), sp_r.get("1Y")),
-        },
-    ]
-    st.dataframe(pd.DataFrame(comp_rows), use_container_width=True, hide_index=True)
-
-    if bench["cost_stock_rows"]:
-        st.markdown(
-            f"##### 💵 평단가 입력 종목 실제 투자원금 대비 누적 성과: **{bench['actual_total_pct']:+.2f}%** ({bench['actual_total_pnl']:+,}원)"
-        )
-        df_cost = pd.DataFrame(bench["cost_stock_rows"]).drop(columns=["_pnl_pct"])
-        st.dataframe(df_cost, use_container_width=True, hide_index=True)
-    else:
-        st.caption("💡 각 종목의 실제 매수 평균단가를 알고 계시면 **'💹 주식 추가/수정/매도'** 탭에서 입력해 원금 대비 실제 누적 수익률도 함께 추적할 수 있습니다.")
 
 tab_dash, tab_div, tab_stock, tab_re_cash, tab_acc, tab_month = st.tabs([
     "📈 리포트 & 차트",
@@ -1411,12 +1117,10 @@ with tab_stock:
         target = stocks[sel_idx]
 
         with st.form("edit_stock_form"):
-            c1, c2, c3 = st.columns(3)
+            c1, c2 = st.columns(2)
             new_shares = c1.number_input("보유 수량", value=float(target["shares"]), min_value=0.0, step=1.0)
-            unit_lbl = "현재 단가 (USD)" if target.get("currency", "USD") == "USD" else "현재 단가 (KRW)"
+            unit_lbl = "단가 (USD)" if target.get("currency", "USD") == "USD" else "단가 (KRW)"
             new_price = c2.number_input(unit_lbl, value=float(target["price"]), min_value=0.0, step=0.01)
-            avg_lbl = "평균 매수단가 (선택사항, USD)" if target.get("currency", "USD") == "USD" else "평균 매수단가 (선택사항, KRW)"
-            new_avg_price = c3.number_input(avg_lbl, value=float(target.get("avg_price") or 0.0), min_value=0.0, step=0.01)
 
             default_accs = [a for a in accounts_list if a in target.get("account", "")]
             if not default_accs and target.get("account") in accounts_list:
@@ -1438,7 +1142,6 @@ with tab_stock:
                     chosen_accs.append(custom_acc_inline.strip())
                 target["shares"] = new_shares
                 target["price"] = final_price
-                target["avg_price"] = new_avg_price
                 if chosen_accs:
                     target["account"] = " + ".join(dict.fromkeys(chosen_accs))
                 msg = persist_portfolio_state(data)
@@ -1453,10 +1156,9 @@ with tab_stock:
         raw_ticker = c2.text_input("티커 또는 한국 종목명 (예: AAPL, 삼성전자, 005930)")
         custom_name = c3.text_input("표시 종목명 (비워두면 자동 설정)")
 
-        c4, c5, c6 = st.columns(3)
+        c4, c5 = st.columns(2)
         add_shares = c4.number_input("보유 수량", min_value=0.0, value=1.0, step=1.0)
-        add_price = c5.number_input("현재 단가 (0 입력 시 실시간 조회)", min_value=0.0, value=0.0, step=0.01)
-        add_avg_price = c6.number_input("평균 매수단가 (선택사항, 0=미입력)", min_value=0.0, value=0.0, step=0.01)
+        add_price = c5.number_input("매수/현재 단가 (0 입력 시 실시간 자동 조회)", min_value=0.0, value=0.0, step=0.01)
 
         add_accs = st.multiselect("보유 계좌 선택", options=accounts_list, default=[accounts_list[0]] if accounts_list else [])
         add_submitted = st.form_submit_button("➕ 신규 종목 등록", use_container_width=True)
@@ -1479,9 +1181,9 @@ with tab_stock:
 
             existing = next((s for s in stocks if s.get("ticker", "").upper() == ticker.upper()), None)
             if existing:
-                existing.update({"name": disp_name, "shares": add_shares, "price": final_p, "avg_price": add_avg_price, "account": acc_str})
+                existing.update({"name": disp_name, "shares": add_shares, "price": final_p, "account": acc_str})
             else:
-                stocks.append({"ticker": ticker, "name": disp_name, "market": market, "shares": add_shares, "price": final_p, "avg_price": add_avg_price, "currency": currency, "account": acc_str})
+                stocks.append({"ticker": ticker, "name": disp_name, "market": market, "shares": add_shares, "price": final_p, "currency": currency, "account": acc_str})
             msg = persist_portfolio_state(data)
             st.success(f"{disp_name} ({ticker}) 등록 완료! ({msg})")
             st.rerun()
