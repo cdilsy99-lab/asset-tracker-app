@@ -72,6 +72,7 @@ DEFAULT_PORTFOLIO = {
         {"month": "26/12", "total_krw": 2997187501, "dividend_krw": None}
     ],
     "dividend_tracking": {},
+    "target_weights": {},
 }
 
 KR_STOCK_PRESETS = {
@@ -236,6 +237,8 @@ def sanitize_portfolio_accounts(data: dict) -> dict:
     data["custom_accounts"] = [c.strip() for c in customs if is_valid_account_name(c)]
     if "dividend_tracking" not in data or not isinstance(data["dividend_tracking"], dict):
         data["dividend_tracking"] = {}
+    if "target_weights" not in data or not isinstance(data["target_weights"], dict):
+        data["target_weights"] = {}
     return data
 
 
@@ -726,7 +729,6 @@ def analyze_portfolio_pros_cons(calc: dict) -> tuple:
     cash_pct = calc["cash_total_krw"] / total_asset * 100
     us_stock_pct = calc["us_total_krw"] / stock_total * 100
 
-    # 동일 티커 합산 비중 계산
     ticker_agg = {}
     for r in calc["stock_rows"]:
         tk = r["티커"]
@@ -1220,6 +1222,288 @@ def render_dividend_tax_analysis(data: dict, fx_rate: float) -> None:
     st.dataframe(display_df, use_container_width=True, hide_index=True)
 
 
+# --- 목표 비중 & 리밸런싱 계산기 렌더링 ---
+def render_rebalancing_calculator(data: dict, calc: dict, fx_rate: float) -> None:
+    st.subheader("⚖️ 목표 비중 & 리밸런싱 계산기")
+    st.caption("동일 티커의 복수 계좌 보유분을 자동 합산해 현재 비중을 계산하고, 목표 비중(%)에 맞춘 매수·매도 수량 또는 적립식 신규 매수 수량을 산출합니다.")
+
+    stocks = data.get("stocks", [])
+    if not stocks:
+        st.info("보유 종목 데이터가 없어 리밸런싱을 계산할 수 없습니다.")
+        return
+
+    c_top1, c_top2, c_top3 = st.columns([1.4, 1.2, 1.0])
+    with c_top1:
+        rebal_mode = st.radio(
+            "리밸런싱 방식 선택",
+            ["적립식 매수 전용 (매도 없음 · 세금 절감)", "전체 리밸런싱 (매도 + 매수 병행)"],
+            index=0,
+        )
+    with c_top2:
+        new_cash_man = st.number_input(
+            "추가 투입 현금 (만 원)",
+            min_value=0,
+            value=1000 if "적립식" in rebal_mode else 0,
+            step=100,
+            help="적립식 매수 모드에서는 이 금액만큼만 목표 비중 대비 부족한 종목에 배분하여 매수 수량을 계산합니다.",
+        )
+        new_cash_krw = int(new_cash_man) * 10_000
+    with c_top3:
+        include_cma = st.checkbox("CMA 현금성 자산도 비중 대상에 포함", value=False)
+
+    # 티커 단위로 보유 평가금액·수량·계좌 집계
+    grouped = {}
+    for s in stocks:
+        tk = (s.get("ticker") or "").strip()
+        if not tk:
+            continue
+        shares = float(s.get("shares", 0))
+        price = float(s.get("price", 0))
+        curr = s.get("currency", "USD").upper()
+        unit_krw = (price * fx_rate) if curr == "USD" else price
+        eval_krw = round(shares * unit_krw)
+        acc = (s.get("account") or "").strip()
+
+        if tk not in grouped:
+            grouped[tk] = {
+                "ticker": tk,
+                "name": s.get("name", tk),
+                "currency": curr,
+                "unit_price": price,
+                "unit_krw": unit_krw,
+                "shares": shares,
+                "eval_krw": eval_krw,
+                "accounts": [acc] if acc else [],
+            }
+        else:
+            grouped[tk]["shares"] += shares
+            grouped[tk]["eval_krw"] += eval_krw
+            if acc and acc not in grouped[tk]["accounts"]:
+                grouped[tk]["accounts"].append(acc)
+
+    items = sorted(grouped.values(), key=lambda x: x["eval_krw"], reverse=True)
+    if include_cma and calc["cash_total_krw"] > 0:
+        items.append({
+            "ticker": "CASH_CMA",
+            "name": "현금성 자산 (CMA)",
+            "currency": "KRW",
+            "unit_price": 1.0,
+            "unit_krw": 1.0,
+            "shares": float(calc["cash_total_krw"]),
+            "eval_krw": int(calc["cash_total_krw"]),
+            "accounts": ["CMA-RP 계좌"],
+        })
+
+    base_total_krw = sum(x["eval_krw"] for x in items)
+    if base_total_krw <= 0:
+        st.warning("리밸런싱 대상 자산 평가금액이 0원입니다.")
+        return
+
+    saved_weights = data.get("target_weights", {})
+
+    # 초기 목표 비중이 비어 있으면 현재 비중을 반올림해 기본값 세팅
+    raw_defaults = []
+    for it in items:
+        tk = it["ticker"]
+        if tk in saved_weights:
+            raw_defaults.append(float(saved_weights[tk]))
+        else:
+            raw_defaults.append(round(it["eval_krw"] / base_total_krw * 100, 1))
+
+    # 합계 100% 보정 (저장된 값이 없을 때만)
+    if not saved_weights and raw_defaults:
+        diff_100 = round(100.0 - sum(raw_defaults), 1)
+        raw_defaults[0] = max(0.0, round(raw_defaults[0] + diff_100, 1))
+
+    editor_rows = []
+    for idx, it in enumerate(items):
+        cur_pct = round(it["eval_krw"] / base_total_krw * 100, 2)
+        editor_rows.append({
+            "티커": it["ticker"],
+            "종목명": it["name"],
+            "보유계좌": ", ".join(it["accounts"]),
+            "현재평가액(원)": it["eval_krw"],
+            "현재비중(%)": cur_pct,
+            "목표비중(%)": raw_defaults[idx],
+        })
+
+    st.markdown("#### 1) 종목별 목표 비중(%) 설정 (표의 `목표비중(%)` 칸을 더블클릭해 직접 수정하세요)")
+    edited_df = st.data_editor(
+        pd.DataFrame(editor_rows),
+        use_container_width=True,
+        hide_index=True,
+        disabled=["티커", "종목명", "보유계좌", "현재평가액(원)", "현재비중(%)"],
+        column_config={
+            "현재평가액(원)": st.column_config.NumberColumn(format="%d"),
+            "현재비중(%)": st.column_config.NumberColumn(format="%.2f%%"),
+            "목표비중(%)": st.column_config.NumberColumn(min_value=0.0, max_value=100.0, step=0.5, format="%.1f"),
+        },
+        key="rebal_weight_editor",
+    )
+
+    total_target_pct = float(edited_df["목표비중(%)"].sum())
+
+    b_col1, b_col2, b_col3 = st.columns([1.5, 1.5, 2.0])
+    with b_col1:
+        if st.button("💾 목표 비중 설정 저장", use_container_width=True, type="primary"):
+            new_tw = {}
+            for _, row in edited_df.iterrows():
+                new_tw[str(row["티커"])] = round(float(row["목표비중(%)"]), 2)
+            data["target_weights"] = new_tw
+            msg = persist_portfolio_state(data)
+            st.success(f"목표 비중이 저장되었습니다! ({msg})")
+    with b_col2:
+        if st.button("🔄 현재 비중으로 목표 초기화", use_container_width=True):
+            data["target_weights"] = {}
+            persist_portfolio_state(data)
+            st.rerun()
+    with b_col3:
+        if abs(total_target_pct - 100.0) <= 0.15:
+            st.success(f"목표 비중 합계: **{total_target_pct:.1f}%** (정상)")
+        else:
+            st.warning(f"목표 비중 합계: **{total_target_pct:.1f}%** (100%가 되도록 맞춰주세요)")
+
+    # 리밸런싱 주문 산출
+    st.divider()
+    st.markdown("#### 2) 리밸런싱 매수·매도 수량 산출 결과")
+
+    target_total_krw = base_total_krw + new_cash_krw
+    item_map = {it["ticker"]: it for it in items}
+
+    # 목표 금액 및 괴리 계산
+    calc_list = []
+    for _, row in edited_df.iterrows():
+        tk = str(row["티커"])
+        it = item_map[tk]
+        t_pct = float(row["목표비중(%)"])
+        norm_ratio = (t_pct / total_target_pct) if total_target_pct > 0 else 0.0
+        target_krw = round(target_total_krw * norm_ratio)
+        diff_krw = target_krw - it["eval_krw"]
+        calc_list.append({
+            "it": it,
+            "target_pct": t_pct,
+            "target_krw": target_krw,
+            "diff_krw": diff_krw,
+        })
+
+    order_rows = []
+    total_buy_krw = 0
+    total_sell_krw = 0
+
+    if "적립식" in rebal_mode:
+        # 매도 없이 추가 투입 현금(new_cash_krw)을 부족분(diff_krw > 0) 비율대로 배분
+        deficits = [max(0, c["diff_krw"]) for c in calc_list]
+        sum_deficit = sum(deficits)
+
+        for c, d_amt in zip(calc_list, deficits):
+            it = c["it"]
+            alloc_buy_krw = round(new_cash_krw * (d_amt / sum_deficit)) if (sum_deficit > 0 and new_cash_krw > 0) else 0
+            unit_krw = it["unit_krw"]
+
+            if it["ticker"] == "CASH_CMA":
+                est_shares = 0
+                exec_krw = alloc_buy_krw
+            else:
+                est_shares = int(alloc_buy_krw // unit_krw) if unit_krw > 0 else 0
+                exec_krw = round(est_shares * unit_krw)
+
+            total_buy_krw += exec_krw
+            post_krw = it["eval_krw"] + exec_krw
+            post_pct = (post_krw / target_total_krw * 100) if target_total_krw > 0 else 0.0
+
+            if est_shares > 0 or (it["ticker"] == "CASH_CMA" and exec_krw > 0):
+                action_txt = f"🟢 매수 +{est_shares:,}주" if it["ticker"] != "CASH_CMA" else "🟢 현금 유보"
+            elif c["diff_krw"] < 0:
+                action_txt = "⏸️ 비중 초과 (매수 보류)"
+            else:
+                action_txt = "⚪ 유지"
+
+            order_rows.append({
+                "종목명": it["name"],
+                "현재비중": f"{it['eval_krw'] / base_total_krw * 100:.1f}%",
+                "목표비중": f"{c['target_pct']:.1f}%",
+                "매수후 예상비중": f"{post_pct:.1f}%",
+                "1주 단가": f"${it['unit_price']:,.2f}" if it["currency"] == "USD" else (f"{it['unit_price']:,.0f}원" if it["ticker"] != "CASH_CMA" else "-"),
+                "권장 액션": action_txt,
+                "실행 금액(원)": f"{exec_krw:+,}원",
+                "참고 계좌": ", ".join(it["accounts"]),
+            })
+    else:
+        # 전체 리밸런싱 (매도 + 매수 병행)
+        for c in calc_list:
+            it = c["it"]
+            diff_krw = c["diff_krw"]
+            unit_krw = it["unit_krw"]
+
+            if it["ticker"] == "CASH_CMA":
+                est_shares = 0
+                exec_krw = diff_krw
+            else:
+                est_shares = int(round(diff_krw / unit_krw)) if unit_krw > 0 else 0
+                exec_krw = round(est_shares * unit_krw)
+
+            if exec_krw > 0:
+                total_buy_krw += exec_krw
+            elif exec_krw < 0:
+                total_sell_krw += abs(exec_krw)
+
+            post_krw = it["eval_krw"] + exec_krw
+            post_pct = (post_krw / target_total_krw * 100) if target_total_krw > 0 else 0.0
+
+            if est_shares > 0:
+                action_txt = f"🟢 매수 +{est_shares:,}주"
+            elif est_shares < 0:
+                action_txt = f"🔴 매도 {est_shares:,}주"
+            elif it["ticker"] == "CASH_CMA" and exec_krw != 0:
+                action_txt = f"{'🟢 현금 증가' if exec_krw > 0 else '🔴 현금 인출'}"
+            else:
+                action_txt = "⚪ 유지"
+
+            order_rows.append({
+                "종목명": it["name"],
+                "현재비중": f"{it['eval_krw'] / base_total_krw * 100:.1f}%",
+                "목표비중": f"{c['target_pct']:.1f}%",
+                "리밸런싱후 비중": f"{post_pct:.1f}%",
+                "1주 단가": f"${it['unit_price']:,.2f}" if it["currency"] == "USD" else (f"{it['unit_price']:,.0f}원" if it["ticker"] != "CASH_CMA" else "-"),
+                "권장 액션": action_txt,
+                "예상 체결금액": f"{exec_krw:+,}원",
+                "참고 계좌": ", ".join(it["accounts"]),
+            })
+
+    m1, m2, m3 = st.columns(3)
+    m1.metric("리밸런싱 기준 총액", f"{target_total_krw:,.0f} 원", f"추가현금 {new_cash_krw:+,}원 포함" if new_cash_krw > 0 else "기존 보유액 기준")
+    m2.metric("총 매수 필요 금액", f"{total_buy_krw:,.0f} 원")
+    if "적립식" in rebal_mode:
+        rem_cash = max(0, new_cash_krw - total_buy_krw)
+        m3.metric("매수 후 잔여 현금 (단수 차이)", f"{rem_cash:,.0f} 원")
+    else:
+        m3.metric("총 매도 필요 금액", f"{total_sell_krw:,.0f} 원")
+
+    st.dataframe(pd.DataFrame(order_rows), use_container_width=True, hide_index=True)
+
+    # 현재 비중 vs 목표 비중 비교 차트
+    fig_rb = go.Figure()
+    fig_rb.add_trace(go.Bar(
+        x=[it["name"] for it in items],
+        y=[round(it["eval_krw"] / base_total_krw * 100, 1) for it in items],
+        name="현재 비중 (%)",
+        marker_color="#94a3b8",
+    ))
+    fig_rb.add_trace(go.Bar(
+        x=edited_df["종목명"].tolist(),
+        y=edited_df["목표비중(%)"].tolist(),
+        name="목표 비중 (%)",
+        marker_color="#2563eb",
+    ))
+    fig_rb.update_layout(
+        barmode="group",
+        height=310,
+        yaxis=dict(title="비중 (%)"),
+        margin=dict(t=20, b=20, l=20, r=20),
+    )
+    st.plotly_chart(fig_rb, use_container_width=True)
+
+
 # ================= 메인 UI =================
 load_portfolio_state()
 data = st.session_state["portfolio_data"]
@@ -1342,9 +1626,10 @@ with st.expander("🧭 포트폴리오 실시간 강점 · 보완점 진단", ex
         for item_txt in weaknesses:
             st.warning(item_txt)
 
-tab_dash, tab_div, tab_stock, tab_re_cash, tab_acc, tab_month = st.tabs([
+tab_dash, tab_div, tab_rebal, tab_stock, tab_re_cash, tab_acc, tab_month = st.tabs([
     "📈 리포트 & 차트",
     "💰 배당 일정 & 성장 분석",
+    "⚖️ 목표 비중 & 리밸런싱",
     "💹 주식 추가/수정/매도",
     "🏠 부동산·CMA 관리",
     "🏦 계좌 Tracking",
@@ -1606,6 +1891,10 @@ with tab_div:
             st.dataframe(df_div_trend, use_container_width=True, hide_index=True)
 
     render_dividend_tax_analysis(data, fx_rate)
+
+# ================= 목표 비중 & 리밸런싱 계산기 탭 =================
+with tab_rebal:
+    render_rebalancing_calculator(data, calc, fx_rate)
 
 with tab_stock:
     st.subheader("기존 보유 종목·계좌 수정")
