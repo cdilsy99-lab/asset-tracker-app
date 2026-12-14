@@ -1,177 +1,297 @@
-# ==============================================================================
-# [UPGRADE PACK] 1. 배당락일 D-Day 알림 센터 & 2. 해외주식 양도소득세(250만 원 비과세) 시뮬레이터
-# ==============================================================================
-def render_tax_and_dividend_alert_module():
-    import streamlit as st
-    import pandas as pd
-    from datetime import datetime, timezone, timedelta
+import base64
+import json
+import os
+import re
+import statistics
+import time
+from datetime import datetime, timedelta, timezone
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote
+from urllib.request import Request, urlopen
 
-    st.markdown("---")
-    st.subheader("🛡️ 절세 & 배당 일정 인텔리전스 (Upgrade)")
+import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
 
-    data = st.session_state.get("portfolio_data")
-    if not data:
-        if "load_portfolio_state" in globals():
-            load_portfolio_state()
-            data = st.session_state.get("portfolio_data", {})
-        elif "load_data" in globals():
-            data = load_data()
-        else:
-            data = {}
+st.set_page_config(
+    page_title="실시간 자산 관리 대시보드",
+    page_icon="📊",
+    layout="wide",
+    initial_sidebar_state="collapsed",
+)
 
-    fx_rate = float(data.get("meta", {}).get("fx_usd_krw", 1350.0))
+LOCAL_TARGET_DIR = r"C:\자산관리"
+LOCAL_DATA_FILE = os.path.join(LOCAL_TARGET_DIR, "portfolio_data.json") if os.name == "nt" else "portfolio_data.json"
+
+DEFAULT_PORTFOLIO = {
+    "meta": {
+        "baseline_date": "2026-12-11",
+        "baseline_month": "26/12",
+        "fx_usd_krw": 1325.955,
+        "notes": "위례 롯데캐슬 6403동 12층 추정 시세 17.20억 원, CMA-RP 32,528,956원, GLDM 120주 및 계좌별 상세 분리 반영",
+        "accounts_split_v1": True,
+    },
+    "real_estate": [
+        {
+            "name": "위례 롯데캐슬 6403동 12층",
+            "value_krw": 1720000000,
+            "note": "추정 시세",
+            "naver_complex_no": "107549",
+            "area_m2": 84,
+        }
+    ],
+    "cash": [
+        {
+            "name": "CMA-RP 계좌",
+            "value_krw": 32528956,
+            "note": "현금성 유동성 자산",
+        }
+    ],
+    "stocks": [
+        {"ticker": "SCHD", "name": "SCHD", "market": "US", "shares": 4450, "price": 34.35, "avg_price": 0.0, "currency": "USD", "account": "유안타증권 (일반 - 본인)"},
+        {"ticker": "SCHD", "name": "SCHD", "market": "US", "shares": 4450, "price": 34.35, "avg_price": 0.0, "currency": "USD", "account": "유안타증권 (일반 - 배우자)"},
+        {"ticker": "DGRO", "name": "DGRO", "market": "US", "shares": 1329, "price": 78.12, "avg_price": 0.0, "currency": "USD", "account": "유안타증권 (일반 - 본인)"},
+        {"ticker": "VOO", "name": "VOO", "market": "US", "shares": 110, "price": 646.73, "avg_price": 0.0, "currency": "USD", "account": "유안타증권 (일반 - 본인)"},
+        {"ticker": "IVV", "name": "IVV", "market": "US", "shares": 38, "price": 706.65, "avg_price": 0.0, "currency": "USD", "account": "유안타증권 (일반 - 본인)"},
+        {"ticker": "VIG", "name": "VIG", "market": "US", "shares": 40, "price": 238.74, "avg_price": 0.0, "currency": "USD", "account": "유안타증권 (일반 - 본인)"},
+        {"ticker": "O", "name": "리얼티인컴 (O)", "market": "US", "shares": 179, "price": 58.6, "avg_price": 0.0, "currency": "USD", "account": "유안타증권 (일반 - 본인)"},
+        {"ticker": "ABBV", "name": "애브비 (ABBV)", "market": "US", "shares": 47, "price": 293.04, "avg_price": 0.0, "currency": "USD", "account": "유안타증권 (일반 - 본인)"},
+        {"ticker": "XOM", "name": "엑슨모빌 (XOM)", "market": "US", "shares": 57, "price": 161.01, "avg_price": 0.0, "currency": "USD", "account": "유안타증권 (일반 - 본인)"},
+        {"ticker": "PG", "name": "P&G (PG)", "market": "US", "shares": 8, "price": 173.73, "avg_price": 0.0, "currency": "USD", "account": "유안타증권 (일반 - 본인)"},
+        {"ticker": "GLDM", "name": "GLDM", "market": "US", "shares": 120, "price": 73.01, "avg_price": 0.0, "currency": "USD", "account": "유안타증권 (일반 - 본인)"},
+        {"ticker": "069500.KS", "name": "KODEX 200", "market": "KR", "shares": 564, "price": 78885, "avg_price": 74542.0, "currency": "KRW", "account": "유안타증권 (ISA)"},
+        {"ticker": "069500.KS", "name": "KODEX 200", "market": "KR", "shares": 1883, "price": 78885, "avg_price": 61299.0, "currency": "KRW", "account": "유안타증권 (일반 - 본인)"},
+        {"ticker": "069500.KS", "name": "KODEX 200", "market": "KR", "shares": 427, "price": 78885, "avg_price": 117332.0, "currency": "KRW", "account": "유안타증권 (RIA)"},
+        {"ticker": "069500.KS", "name": "KODEX 200", "market": "KR", "shares": 9, "price": 78885, "avg_price": 75578.0, "currency": "KRW", "account": "하나증권 (일반)"},
+        {"ticker": "000660.KS", "name": "SK하이닉스", "market": "KR", "shares": 174, "price": 1165000, "avg_price": 297310.34, "currency": "KRW", "account": "하나증권 (일반)"},
+        {"ticker": "000660.KS", "name": "SK하이닉스", "market": "KR", "shares": 9, "price": 1165000, "avg_price": 26463.33, "currency": "KRW", "account": "한국투자증권 (일반)"},
+        {"ticker": "000660.KS", "name": "SK하이닉스", "market": "KR", "shares": 52, "price": 1165000, "avg_price": 0.0, "is_free_grant": True, "currency": "KRW", "account": "한국증권금융 (우리사주)"},
+        {"ticker": "082740.KS", "name": "한화엔진", "market": "KR", "shares": 1, "price": 26750, "avg_price": 0.0, "currency": "KRW", "account": "하나증권 (일반)"},
+        {"ticker": "003470.KS", "name": "유안타증권", "market": "KR", "shares": 2, "price": 4095, "avg_price": 0.0, "currency": "KRW", "account": "하나증권 (일반)"},
+    ],
+    "monthly_history": [
+        {"month": "26/12", "total_krw": 2997187501, "dividend_krw": None}
+    ],
+    "dividend_tracking": {},
+    "target_weights": {},
+}
+
+KR_STOCK_PRESETS = {
+    "KODEX 200": {"ticker": "069500.KS", "name": "KODEX 200"},
+    "069500": {"ticker": "069500.KS", "name": "KODEX 200"},
+    "SK하이닉스": {"ticker": "000660.KS", "name": "SK하이닉스"},
+    "SK하이닉스우": {"ticker": "000665.KS", "name": "SK하이닉스우"},
+    "000660": {"ticker": "000660.KS", "name": "SK하이닉스"},
+    "삼성전자": {"ticker": "005930.KS", "name": "삼성전자"},
+    "005930": {"ticker": "005930.KS", "name": "삼성전자"},
+    "삼성전자우": {"ticker": "005935.KS", "name": "삼성전자우"},
+    "005935": {"ticker": "005935.KS", "name": "삼성전자우"},
+    "한화엔진": {"ticker": "082740.KS", "name": "한화엔진"},
+    "082740": {"ticker": "082740.KS", "name": "한화엔진"},
+    "유안타증권": {"ticker": "003470.KS", "name": "유안타증권"},
+    "003470": {"ticker": "003470.KS", "name": "유안타증권"},
+    "TIGER 미국S&P500": {"ticker": "360750.KS", "name": "TIGER 미국S&P500"},
+    "360750": {"ticker": "360750.KS", "name": "TIGER 미국S&P500"},
+    "TIGER 미국배당다우존스": {"ticker": "458730.KS", "name": "TIGER 미국배당다우존스"},
+    "458730": {"ticker": "458730.KS", "name": "TIGER 미국배당다우존스"},
+    "ACE KRX금현물": {"ticker": "411060.KS", "name": "ACE KRX금현물"},
+    "411060": {"ticker": "411060.KS", "name": "ACE KRX금현물"},
+}
+
+BASE_ACCOUNT_CHOICES = [
+    "유안타증권 (일반 - 본인)",
+    "유안타증권 (일반 - 배우자)",
+    "유안타증권 (ISA)",
+    "유안타증권 (RIA)",
+    "하나증권 (일반)",
+    "한국투자증권 (일반)",
+    "한국증권금융 (우리사주)",
+    "삼성증권 (일반)",
+    "삼성증권 (ISA)",
+    "미래에셋 (연금저축)",
+    "한국투자 (IRP)",
+]
+
+BASE_CASH_ACCOUNT_CHOICES = [
+    "CMA-RP 계좌",
+    "종합매매 예수금",
+]
+
+REAL_ESTATE_PRESETS = {
+    "위례 롯데캐슬 6403동 12층": {
+        "search_keyword": "위례롯데캐슬",
+        "naver_complex_no": "107549",
+        "area_m2": 84,
+    }
+}
+
+NOTE_CHOICES = [
+    "추정 시세",
+    "현금성 유동성 자산",
+    "매도 대금 반영",
+    "추가 입금",
+    "배당금 입금",
+    "실거래가/호가 조회 반영",
+]
+
+
+def parse_krw_amount(raw_text: str, small_num_is_eok: bool = False) -> int:
+    s = str(raw_text or "").strip().replace(",", "").replace(" ", "")
+    if not s:
+        raise ValueError("금액이 입력되지 않았습니다.")
+    if "억" in s or "만" in s:
+        total = 0.0
+        m_eok = re.search(r"([0-9]+(?:\.[0-9]+)?)억", s)
+        if m_eok:
+            total += float(m_eok.group(1)) * 100_000_000
+        m_man = re.search(r"([0-9]+(?:\.[0-9]+)?)만", s)
+        if m_man:
+            total += float(m_man.group(1)) * 10_000
+        if total > 0:
+            return round(total)
+    s_num = re.sub(r"원$", "", s)
+    val = float(s_num)
+    if small_num_is_eok and 0 < val < 1000:
+        return round(val * 100_000_000)
+    return round(val)
+
+
+def format_eok_krw(val_krw: int) -> str:
+    val = int(val_krw)
+    if val >= 100_000_000:
+        return f"{val:,}원 (약 {val / 1e8:.2f}억 원)"
+    return f"{val:,}원"
+
+
+def is_valid_account_name(name: str) -> bool:
+    clean = (name or "").strip()
+    return bool(clean) and not clean.isdigit()
+
+
+def migrate_split_accounts(data: dict) -> dict:
+    meta = data.setdefault("meta", {})
+    if meta.get("accounts_split_v1"):
+        return data
+
     stocks = data.get("stocks", [])
-    tracking = data.get("dividend_tracking", {})
-    kst_today = datetime.now(timezone(timedelta(hours=9))).date()
+    new_stocks = []
+    migrated = False
 
-    up_tab1, up_tab2 = st.tabs([
-        "⏰ 배당락일 D-Day 알림 센터",
-        "🧾 해외주식 양도세(250만 원 비과세) & 손익통산 시뮬레이터",
-    ])
+    for s in stocks:
+        ticker = (s.get("ticker") or "").upper()
+        acc = (s.get("account") or "").strip()
+        cur_price = float(s.get("price", 0))
+        existing_avg = float(s.get("avg_price", s.get("avg_cost", 0)) or 0)
 
-    with up_tab1:
-        st.caption("공시된 차기 배당락일(Ex-Dividend Date)을 추적합니다. 배당을 받으려면 배당락일 최소 1영업일 전(미국 기준)까지 매수를 완료해야 합니다.")
-        alert_rows = []
-        agg_by_ticker = {}
-        for s in stocks:
-            tk = (s.get("ticker") or "").strip()
-            if not tk:
-                continue
-            agg_by_ticker.setdefault(tk, {
-                "name": s.get("name", tk),
-                "shares": 0.0,
-                "currency": (s.get("currency") or "USD").upper(),
-            })
-            agg_by_ticker[tk]["shares"] += float(s.get("shares", 0))
+        if ticker == "069500.KS" and ("+" in acc or ("ISA" in acc and "RIA" in acc)):
+            p = cur_price if cur_price > 0 else 78885
+            new_stocks.extend([
+                {"ticker": "069500.KS", "name": "KODEX 200", "market": "KR", "shares": 564, "price": p, "avg_price": 74542.0, "currency": "KRW", "account": "유안타증권 (ISA)"},
+                {"ticker": "069500.KS", "name": "KODEX 200", "market": "KR", "shares": 1883, "price": p, "avg_price": 61299.0, "currency": "KRW", "account": "유안타증권 (일반 - 본인)"},
+                {"ticker": "069500.KS", "name": "KODEX 200", "market": "KR", "shares": 427, "price": p, "avg_price": 117332.0, "currency": "KRW", "account": "유안타증권 (RIA)"},
+                {"ticker": "069500.KS", "name": "KODEX 200", "market": "KR", "shares": 9, "price": p, "avg_price": 75578.0, "currency": "KRW", "account": "하나증권 (일반)"},
+            ])
+            migrated = True
+            continue
 
-        for tk, info in agg_by_ticker.items():
-            tr = tracking.get(tk, {})
-            up_ex = str(tr.get("upcoming_ex_date") or "").strip()
-            up_pay = str(tr.get("upcoming_pay_date") or "-").strip()
-            last_dps = float(tr.get("last_received_dps") or 0)
-            if not last_dps and tr.get("history"):
-                last_dps = float(tr["history"][-1].get("dps", 0))
+        if ticker == "000660.KS" and ("+" in acc or "우리사주" in acc):
+            p = cur_price if cur_price > 0 else 1165000
+            new_stocks.extend([
+                {"ticker": "000660.KS", "name": "SK하이닉스", "market": "KR", "shares": 174, "price": p, "avg_price": 297310.34, "currency": "KRW", "account": "하나증권 (일반)"},
+                {"ticker": "000660.KS", "name": "SK하이닉스", "market": "KR", "shares": 9, "price": p, "avg_price": 26463.33, "currency": "KRW", "account": "한국투자증권 (일반)"},
+                {"ticker": "000660.KS", "name": "SK하이닉스", "market": "KR", "shares": 52, "price": p, "avg_price": 0.0, "is_free_grant": True, "currency": "KRW", "account": "한국증권금융 (우리사주)"},
+            ])
+            migrated = True
+            continue
 
-            d_day_label = "공시 대기"
-            sort_key = 9999
-            if up_ex and len(up_ex) >= 10:
-                try:
-                    ex_dt = datetime.strptime(up_ex[:10], "%Y-%m-%d").date()
-                    diff = (ex_dt - kst_today).days
-                    sort_key = diff if diff >= 0 else 5000 + abs(diff)
-                    if diff == 0:
-                        d_day_label = "🔥 D-Day (오늘 배당락)"
-                    elif diff > 0:
-                        d_day_label = f"⏳ D-{diff}"
-                    else:
-                        d_day_label = f"경과 (D+{abs(diff)})"
-                except Exception:
-                    pass
+        if ticker == "SCHD" and float(s.get("shares", 0)) == 8900 and "배우자" not in acc:
+            p = cur_price if cur_price > 0 else 34.35
+            new_stocks.extend([
+                {"ticker": "SCHD", "name": "SCHD", "market": "US", "shares": 4450, "price": p, "avg_price": existing_avg, "currency": "USD", "account": "유안타증권 (일반 - 본인)"},
+                {"ticker": "SCHD", "name": "SCHD", "market": "US", "shares": 4450, "price": p, "avg_price": existing_avg, "currency": "USD", "account": "유안타증권 (일반 - 배우자)"},
+            ])
+            migrated = True
+            continue
 
-            est_krw = info["shares"] * last_dps * (fx_rate if info["currency"] == "USD" else 1.0) * 0.846
-            alert_rows.append({
-                "_sort": sort_key,
-                "상태": d_day_label,
-                "종목명": f"{info['name']} ({tk})",
-                "보유수량": f"{info['shares']:,.0f}주",
-                "차기 배당락일": up_ex if up_ex else "-",
-                "예상 지급일": up_pay if up_pay else "-",
-                "직전 1주당 배당": f"${last_dps:,.4f}" if info["currency"] == "USD" else f"{last_dps:,.0f}원",
-                "예상 세후 수령액": f"{int(round(est_krw)):,}원",
-            })
+        if acc == "유안타증권 (일반)":
+            s["account"] = "유안타증권 (일반 - 본인)"
+        if "avg_price" not in s:
+            s["avg_price"] = existing_avg
+        new_stocks.append(s)
 
-        if alert_rows:
-            alert_rows.sort(key=lambda x: x["_sort"])
-            df_alert = pd.DataFrame(alert_rows).drop(columns=["_sort"])
-            st.dataframe(df_alert, use_container_width=True, hide_index=True)
-        else:
-            st.info("표시할 보유 종목 배당 정보가 없습니다. 상단의 시세·배당 갱신 버튼을 먼저 눌러주세요.")
-
-    with up_tab2:
-        st.caption("해외주식 매매차익은 연간 250만 원까지 기본공제(비과세)되며, 초과분에 대해서만 22%(지방소득세 포함) 양도소득세가 부과됩니다.")
-        us_holdings = [
-            s for s in stocks
-            if (s.get("currency") or "").upper() == "USD"
-            and float(s.get("shares", 0)) > 0
-            and float(s.get("avg_price", 0)) > 0
-            and not any(k in str(s.get("account", "")).upper() for k in ["ISA", "연금", "IRP"])
-        ]
-
-        if not us_holdings:
-            st.info("매수 평단가가 입력된 일반 계좌 해외주식(USD) 종목이 없습니다. (주식 추가/수정 탭에서 평단가를 입력하면 자동 계산됩니다.)")
-            return
-
-        c1, c2 = st.columns(2)
-        with c1:
-            already_realized = st.number_input(
-                "올해 이미 확정한 해외주식 실현 손익 (원)",
-                value=0,
-                step=100000,
-                help="올해 이미 매도하여 확정된 양도차익(손실은 마이너스 입력)이 있다면 입력하세요.",
-            )
-        with c2:
-            remaining_deduction = max(0, 2_500_000 - int(already_realized))
-            st.metric(
-                "남은 연 250만 원 비과세 한도",
-                f"{remaining_deduction:,}원",
-                delta="세금 0원 익절 가능 금액" if remaining_deduction > 0 else "한도 소진 (초과분 22% 과세)",
-            )
-
-        tax_rows = []
-        for idx, s in enumerate(us_holdings):
-            name = s.get("name", s.get("ticker", ""))
-            acc = s.get("account", "-")
-            shares = float(s.get("shares", 0))
-            avg_p = float(s.get("avg_price", 0))
-            cur_p = float(s.get("price", 0))
-
-            gain_per_share_krw = (cur_p - avg_p) * fx_rate
-            total_unrealized_krw = gain_per_share_krw * shares
-
-            if gain_per_share_krw > 0:
-                tax_free_shares = min(shares, int(remaining_deduction // gain_per_share_krw))
-                est_tax_all = max(0.0, (total_unrealized_krw - remaining_deduction) * 0.22)
-                action_guide = f"최대 {tax_free_shares:,.0f}주까지 세금 0원 익절 가능"
-            elif gain_per_share_krw < 0:
-                tax_free_shares = shares
-                est_tax_all = 0.0
-                action_guide = f"전량 매도 시 {abs(int(round(total_unrealized_krw))):,}원 손실상계(절세) 활용 가능"
-            else:
-                tax_free_shares = shares
-                est_tax_all = 0.0
-                action_guide = "평가손익 0원 (세금 없음)"
-
-            tax_rows.append({
-                "계좌": acc,
-                "종목명": name,
-                "보유수량": f"{shares:,.0f}주",
-                "현재 평가손익(원화)": f"{int(round(total_unrealized_krw)):+,}원",
-                "1주당 손익(원화)": f"{int(round(gain_per_share_krw)):+,}원",
-                "전량 매도시 예상 양도세": f"{int(round(est_tax_all)):,}원",
-                "절세 매도 가이드": action_guide,
-            })
-
-        st.dataframe(pd.DataFrame(tax_rows), use_container_width=True, hide_index=True)
-
-        st.markdown("##### 🎯 종목별 매도 주수 시뮬레이션")
-        labels = [f"{s.get('name')} [{s.get('account')}] (보유 {int(s.get('shares', 0))}주)" for s in us_holdings]
-        sel_idx = st.selectbox("시뮬레이션할 해외주식 선택", range(len(labels)), format_func=lambda i: labels[i])
-        target_s = us_holdings[sel_idx]
-        max_sh = int(target_s.get("shares", 1))
-        sell_sh = st.slider("가상 매도 주수 선택", min_value=1, max_value=max(1, max_sh), value=min(10, max(1, max_sh)))
-
-        sim_gain_krw = (float(target_s.get("price", 0)) - float(target_s.get("avg_price", 0))) * fx_rate * sell_sh
-        net_taxable = max(0.0, (already_realized + sim_gain_krw) - 2_500_000)
-        sim_tax = net_taxable * 0.22
-
-        m1, m2, m3 = st.columns(3)
-        m1.metric("선택 주수 매도 시 양도차익", f"{int(round(sim_gain_krw)):+,}원")
-        m2.metric("250만 원 공제 후 과세표준", f"{int(round(net_taxable)):,}원")
-        m3.metric("예상 양도소득세 (22%)", f"{int(round(sim_tax)):,}원")
+    if migrated:
+        data["stocks"] = new_stocks
+    meta["accounts_split_v1"] = True
+    return data
 
 
-try:
-    render_tax_and_dividend_alert_module()
-except Exception as _up_err:
-    import streamlit as st
-    st.warning(f"절세·배당 업그레이드 모듈 로딩 알림: {_up_err}")
+def sanitize_portfolio_accounts(data: dict) -> dict:
+    migrate_split_accounts(data)
+    for s in data.get("stocks", []):
+        acc = (s.get("account") or "").strip()
+        if acc.isdigit():
+            s["account"] = "미지정 계좌"
+        if "avg_price" not in s:
+            s["avg_price"] = float(s.get("avg_cost", 0) or 0)
+    customs = data.get("custom_accounts", [])
+    data["custom_accounts"] = [c.strip() for c in customs if is_valid_account_name(c)]
+    if "dividend_tracking" not in data or not isinstance(data["dividend_tracking"], dict):
+        data["dividend_tracking"] = {}
+    if "target_weights" not in data or not isinstance(data["target_weights"], dict):
+        data["target_weights"] = {}
+    return data
+
+
+def get_tracked_accounts(data: dict) -> list:
+    ordered = []
+    for s in data.get("stocks", []):
+        acc = (s.get("account") or "").strip()
+        if is_valid_account_name(acc) and acc != "미지정 계좌" and acc not in ordered:
+            ordered.append(acc)
+    for acc in data.get("custom_accounts", []):
+        acc_clean = (acc or "").strip()
+        if is_valid_account_name(acc_clean) and acc_clean not in ordered:
+            ordered.append(acc_clean)
+    for acc in BASE_ACCOUNT_CHOICES:
+        if acc not in ordered:
+            ordered.append(acc)
+    return ordered
+
+
+def register_custom_account(data: dict, account_name: str) -> bool:
+    acc = (account_name or "").strip()
+    if not is_valid_account_name(acc):
+        return False
+    customs = data.setdefault("custom_accounts", [])
+    if acc not in customs and acc not in BASE_ACCOUNT_CHOICES:
+        customs.append(acc)
+    return True
+
+
+def resolve_kr_ticker(user_input: str, default_suffix: str = "KS") -> tuple:
+    raw = user_input.strip()
+    if not raw:
+        return "", ""
+    upper = raw.upper()
+    if upper in KR_STOCK_PRESETS:
+        preset = KR_STOCK_PRESETS[upper]
+        return preset["ticker"], preset["name"]
+    for key, preset in KR_STOCK_PRESETS.items():
+        if key.upper() == upper:
+            return preset["ticker"], preset["name"]
+    if upper.endswith(".KS") or upper.endswith(".KQ"):
+        return upper, raw
+    if raw.isdigit() and len(raw) == 6:
+        suffix = "KQ" if default_suffix == "KQ" else "KS"
+        return f"{raw}.{suffix}", raw
+    return upper, raw
+
+
+def parse_month_key(m_str: str) -> tuple:
+    s = str(m_str or "").strip()
+    if "/" in s:
+        parts = s.split("/")
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            y = int(parts[0])
+            y = 2000 + y if y < 100 else y
+            m = int(parts[1])
