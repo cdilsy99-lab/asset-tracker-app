@@ -2792,14 +2792,46 @@ with tab_div:
                 else:
                     signal_row[name] = "⚪ 데이터 부족"
 
-            table_rows = [signal_row]
+table_rows = [signal_row]
 
-            past_years = sorted({
-                int(ev["year"])
-                for info in top5_histories.values()
-                for ev in info["history"]
-                if (int(ev["year"]) * 12 + int(ev["month"])) < cutoff_abs_month
-            }, reverse=True)
+            # 1) 최근 1년 이내 월별 내역 (최신 월이 가장 위로 오도록 내림차순)
+            recent_ym_set = sorted(
+                {
+                    (int(ev["year"]), int(ev["month"]))
+                    for info in top5_histories.values()
+                    for ev in info["history"]
+                    if (int(ev["year"]) * 12 + int(ev["month"])) >= cutoff_abs_month
+                },
+                reverse=True,
+            )
+
+            for (yr, mo) in recent_ym_set:
+                row_dict = {"기간 구분": f"{yr % 100:02d}/{mo:02d} (월별)"}
+                for name, info in top5_histories.items():
+                    curr = info["currency"]
+                    evs_m = [
+                        ev for ev in info["history"]
+                        if int(ev["year"]) == yr and int(ev["month"]) == mo
+                    ]
+                    m_sum = sum(float(ev["dps"]) for ev in evs_m)
+                    has_spc_m = any(ev.get("div_type") == "특별" for ev in evs_m)
+                    if m_sum > 0:
+                        txt = format_dps_value(m_sum, curr)
+                        row_dict[name] = f"{txt} (⭐특별)" if has_spc_m else txt
+                    else:
+                        row_dict[name] = "-"
+                table_rows.append(row_dict)
+
+            # 2) 1년 초과 과거 연도별 총액 (최근 연도가 위로 오도록 내림차순)
+            past_years = sorted(
+                {
+                    int(ev["year"])
+                    for info in top5_histories.values()
+                    for ev in info["history"]
+                    if (int(ev["year"]) * 12 + int(ev["month"])) < cutoff_abs_month
+                },
+                reverse=True,
+            )
 
             for yr in past_years:
                 row_dict = {"기간 구분": f"{yr}년 (연간 총액)"}
@@ -2822,31 +2854,6 @@ with tab_div:
                     else:
                         row_dict[name] = "-"
                 table_rows.append(row_dict)
-
-            recent_ym_set = sorted({
-                (int(ev["year"]), int(ev["month"]))
-                for info in top5_histories.values()
-                for ev in info["history"]
-                if (int(ev["year"]) * 12 + int(ev["month"])) >= cutoff_abs_month
-            })
-
-            for (yr, mo) in recent_ym_set:
-                row_dict = {"기간 구분": f"{yr % 100:02d}/{mo:02d} (월별)"}
-                for name, info in top5_histories.items():
-                    curr = info["currency"]
-                    evs_m = [
-                        ev for ev in info["history"]
-                        if int(ev["year"]) == yr and int(ev["month"]) == mo
-                    ]
-                    m_sum = sum(float(ev["dps"]) for ev in evs_m)
-                    has_spc_m = any(ev.get("div_type") == "특별" for ev in evs_m)
-                    if m_sum > 0:
-                        txt = format_dps_value(m_sum, curr)
-                        row_dict[name] = f"{txt} (⭐특별)" if has_spc_m else txt
-                    else:
-                        row_dict[name] = "-"
-                table_rows.append(row_dict)
-
             df_div_trend = pd.DataFrame(table_rows)
             st.dataframe(df_div_trend, use_container_width=True, hide_index=True)
 
