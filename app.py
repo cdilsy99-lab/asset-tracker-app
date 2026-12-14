@@ -2530,7 +2530,7 @@ k2.metric("주식 자산 합계", f"{calc['stock_total_krw']/1e8:.2f}억 원", f
 k3.metric("부동산 / 현금(CMA)", f"{(calc['re_total_krw']+calc['cash_total_krw'])/1e8:.2f}억 원", f"부동산 {calc['re_total_krw']/1e8:.2f}억 + CMA {calc['cash_total_krw']/1e4:,.0f}만")
 k4.metric("적용 환율 (USD/KRW)", f"{fx_rate:,.2f}원", f"기준일: {data['meta'].get('baseline_date', '')}")
 
-with st.expander("🏆 시장 대비 수익률 비교 (기간별 자동 비교 & 평단가 기준 실제 수익률)", expanded=True):
+with st.expander("🏆 시장 대비 수익률 비교 (기간별 자동 비교 & 평단가 기준 실제 수익률)", expanded=False):
     bench = compute_benchmark_and_portfolio_returns(data, fx_rate)
 
     def fmt_ret(val):
@@ -2563,7 +2563,7 @@ with st.expander("🏆 시장 대비 수익률 비교 (기간별 자동 비교 &
         )
         st.dataframe(pd.DataFrame(bench["cost_stock_rows"]), use_container_width=True, hide_index=True)
 
-with st.expander("🧭 포트폴리오 실시간 강점 · 보완점 진단", expanded=True):
+with st.expander("🧭 포트폴리오 실시간 강점 · 보완점 진단", expanded=False):
     strengths, weaknesses = analyze_portfolio_pros_cons(calc)
     c_pro, c_con = st.columns(2)
     with c_pro:
