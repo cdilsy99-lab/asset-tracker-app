@@ -2,13 +2,23 @@
 # [UPGRADE PACK] 1. 배당락일 D-Day 알림 센터 & 2. 해외주식 양도소득세(250만 원 비과세) 시뮬레이터
 # ==============================================================================
 def render_tax_and_dividend_alert_module():
+    import streamlit as st
     import pandas as pd
     from datetime import datetime, timezone, timedelta
 
     st.markdown("---")
     st.subheader("🛡️ 절세 & 배당 일정 인텔리전스 (Upgrade)")
 
-    data = st.session_state.get("portfolio_data") or load_data()
+    data = st.session_state.get("portfolio_data")
+    if not data:
+        if "load_portfolio_state" in globals():
+            load_portfolio_state()
+            data = st.session_state.get("portfolio_data", {})
+        elif "load_data" in globals():
+            data = load_data()
+        else:
+            data = {}
+
     fx_rate = float(data.get("meta", {}).get("fx_usd_krw", 1350.0))
     stocks = data.get("stocks", [])
     tracking = data.get("dividend_tracking", {})
@@ -19,9 +29,6 @@ def render_tax_and_dividend_alert_module():
         "🧾 해외주식 양도세(250만 원 비과세) & 손익통산 시뮬레이터",
     ])
 
-    # --------------------------------------------------------------------------
-    # TAB 1: 배당락일 D-Day 알림 센터
-    # --------------------------------------------------------------------------
     with up_tab1:
         st.caption("공시된 차기 배당락일(Ex-Dividend Date)을 추적합니다. 배당을 받으려면 배당락일 최소 1영업일 전(미국 기준)까지 매수를 완료해야 합니다.")
         alert_rows = []
@@ -80,9 +87,6 @@ def render_tax_and_dividend_alert_module():
         else:
             st.info("표시할 보유 종목 배당 정보가 없습니다. 상단의 시세·배당 갱신 버튼을 먼저 눌러주세요.")
 
-    # --------------------------------------------------------------------------
-    # TAB 2: 해외주식 양도소득세(연 250만 원 비과세) & 손익통산 시뮬레이터
-    # --------------------------------------------------------------------------
     with up_tab2:
         st.caption("해외주식 매매차익은 연간 250만 원까지 기본공제(비과세)되며, 초과분에 대해서만 22%(지방소득세 포함) 양도소득세가 부과됩니다.")
         us_holdings = [
@@ -94,7 +98,7 @@ def render_tax_and_dividend_alert_module():
         ]
 
         if not us_holdings:
-            st.info("매수 평단가가 입력된 일반 계좌 해외주식(USD) 종목이 없습니다.")
+            st.info("매수 평단가가 입력된 일반 계좌 해외주식(USD) 종목이 없습니다. (주식 추가/수정 탭에서 평단가를 입력하면 자동 계산됩니다.)")
             return
 
         c1, c2 = st.columns(2)
@@ -169,4 +173,5 @@ def render_tax_and_dividend_alert_module():
 try:
     render_tax_and_dividend_alert_module()
 except Exception as _up_err:
+    import streamlit as st
     st.warning(f"절세·배당 업그레이드 모듈 로딩 알림: {_up_err}")
