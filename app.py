@@ -2751,7 +2751,7 @@ with tab_div:
 
         if top5_histories:
             st.divider()
-            st.markdown("#### 2) 1주당 배당금 추이 (1년 초과: 연도별 총액 · 1년 이내: 월별) & 배당 성장 신호등")
+            st.markdown("#### 2) 1주당 배당금 추이 (1년 이내: 월별 · 1년 초과: 연도별 총액) & 배당 성장 신호등")
             st.caption("각 종목별로 직전 해 대비 연간 1주당 배당 총액이 증가했으면 🔵(배당 성장), 감소했으면 🔴(배당 감소) 신호등으로 표시하며, 특별 배당이 포함된 회차는 ⭐로 표기합니다.")
 
             now = datetime.now()
@@ -2792,9 +2792,8 @@ with tab_div:
                 else:
                     signal_row[name] = "⚪ 데이터 부족"
 
-table_rows = [signal_row]
+            table_rows = [signal_row]
 
-            # 1) 최근 1년 이내 월별 내역 (최신 월이 가장 위로 오도록 내림차순)
             recent_ym_set = sorted(
                 {
                     (int(ev["year"]), int(ev["month"]))
@@ -2822,7 +2821,6 @@ table_rows = [signal_row]
                         row_dict[name] = "-"
                 table_rows.append(row_dict)
 
-            # 2) 1년 초과 과거 연도별 총액 (최근 연도가 위로 오도록 내림차순)
             past_years = sorted(
                 {
                     int(ev["year"])
@@ -2854,6 +2852,7 @@ table_rows = [signal_row]
                     else:
                         row_dict[name] = "-"
                 table_rows.append(row_dict)
+
             df_div_trend = pd.DataFrame(table_rows)
             st.dataframe(df_div_trend, use_container_width=True, hide_index=True)
 
