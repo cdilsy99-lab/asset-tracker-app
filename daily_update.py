@@ -1,6 +1,5 @@
 import json
 import os
-import re
 import time
 from datetime import datetime, timedelta, timezone
 from urllib.error import URLError
@@ -69,11 +68,8 @@ def compact_monthly_history(history_list: list) -> list:
         else:
             older_by_year[ym[0]] = rec
 
-    compacted = []
-    for yr in sorted(older_by_year.keys()):
-        compacted.append(older_by_year[yr])
-    for r in recent_items:
-        compacted.append(r)
+    compacted = [older_by_year[yr] for yr in sorted(older_by_year.keys())]
+    compacted.extend(recent_items)
     return compacted
 
 
@@ -227,6 +223,36 @@ def fetch_official_dividend_history(ticker: str) -> dict:
     }
 
 
+def calculate_monthly_after_tax_dividend_krw(data: dict, fx_rate: float, target_ym_prefix: str, today_str: str) -> int:
+    """
+    해당 연월(YYYY-MM)에 실제 배당지급일(pay_date)이 도래한 보유 종목의 세후 배당금(KRW) 자동 합산
+    - 일반 계좌: 배당소득세 15.4% 차감 (0.846 적용)
+    - ISA / 연금저축 / IRP 계좌: 과세이연·비과세 계좌로 세전 100% 반영
+    """
+    tracking = data.get("dividend_tracking", {})
+    total_div_krw = 0.0
+
+    for stock in data.get("stocks", []):
+        ticker = (stock.get("ticker") or "").strip()
+        shares = float(stock.get("shares", 0))
+        if not ticker or shares <= 0 or ticker not in tracking:
+            continue
+
+        currency = (stock.get("currency") or "USD").upper()
+        account = str(stock.get("account") or "")
+        is_tax_free_acc = any(k in account.upper() for k in ["ISA", "연금", "IRP", "퇴직"])
+        tax_multiplier = 1.0 if is_tax_free_acc else 0.846
+
+        for ev in tracking[ticker].get("history", []):
+            pay_date = str(ev.get("pay_date") or "")
+            if pay_date.startswith(target_ym_prefix) and pay_date <= today_str:
+                dps = float(ev.get("dps", 0))
+                gross = shares * dps * (fx_rate if currency == "USD" else 1.0)
+                total_div_krw += gross * tax_multiplier
+
+    return int(round(total_div_krw))
+
+
 def calculate_total_asset_krw(data: dict, fx_rate: float) -> int:
     stock_total = 0
     for item in data.get("stocks", []):
@@ -279,22 +305,29 @@ def main():
         time.sleep(0.2)
 
     kst_now = now_kst()
+    today_str = kst_now.strftime("%Y-%m-%d")
     cur_ym = f"{kst_now.year % 100:02d}/{kst_now.month:02d}"
-    meta["baseline_date"] = kst_now.strftime("%Y-%m-%d")
+    target_ym_prefix = kst_now.strftime("%Y-%m")
+
+    meta["baseline_date"] = today_str
     meta["baseline_month"] = cur_ym
     meta["auto_updated_at"] = kst_now.strftime("%Y-%m-%d %H:%M:%S KST")
 
     total_krw = calculate_total_asset_krw(data, new_fx)
+    auto_div_krw = calculate_monthly_after_tax_dividend_krw(data, new_fx, target_ym_prefix, today_str)
+
     history = data.setdefault("monthly_history", [])
     for h in history:
         if h.get("month") == cur_ym:
             h["total_krw"] = int(total_krw)
+            if auto_div_krw > 0 or h.get("dividend_krw") is None:
+                h["dividend_krw"] = auto_div_krw
             break
     else:
         history.append({
             "month": cur_ym,
             "total_krw": int(total_krw),
-            "dividend_krw": None,
+            "dividend_krw": auto_div_krw,
         })
 
     data["monthly_history"] = compact_monthly_history(history)
@@ -305,7 +338,7 @@ def main():
     print(
         f"[{meta['auto_updated_at']}] 완료 | 환율: {new_fx:,.2f} ({fx_src}) | "
         f"시세갱신: {updated_stocks}종목 | 배당공시: {updated_divs}종목 | "
-        f"{cur_ym} 전체자산: {total_krw:,}원 ({total_krw/1e8:.2f}억)"
+        f"{cur_ym} 전체자산: {total_krw:,}원 | 당월 세후배당: {auto_div_krw:,}원"
     )
 
 
