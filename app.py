@@ -2799,7 +2799,7 @@ with tab_div:
                 for info in top5_histories.values()
                 for ev in info["history"]
                 if (int(ev["year"]) * 12 + int(ev["month"])) < cutoff_abs_month
-            })
+            }, reverse=True)
 
             for yr in past_years:
                 row_dict = {"기간 구분": f"{yr}년 (연간 총액)"}
