@@ -1280,8 +1280,8 @@ def compute_weighted_dividend_growth_rate(data: dict, fx_rate: float) -> tuple:
 
 def render_monthly_dividend_calendar(data: dict, fx_rate: float) -> None:
     st.divider()
-    st.markdown("#### 4) 📅 월별 배당 캘린더 (정기 배당 vs ⭐ 특별 배당 구분 · 1월~12월)")
-    st.caption("보유 중인 모든 종목의 최근 12개월 공시 배당을 지급 월별로 집계하며, 정규 배당과 일회성 특별 배당(⭐)을 구분해 표시합니다.")
+    st.markdown("#### 4) 📅 연간 배당 현금흐름 지도 (최근 12개월 공시 기준 · 정기 vs ⭐ 특별 배당)")
+    st.caption("현재 보유 수량을 기준으로 최근 12개월 공시 배당을 1월~12월에 배치하여 연간 예상 배당 패턴을 보여줍니다. (해가 바뀌어도 최근 12개월 기준 유지)")
 
     div_tracking = data.get("dividend_tracking", {})
     stocks = data.get("stocks", [])
@@ -1432,6 +1432,53 @@ def render_monthly_dividend_calendar(data: dict, fx_rate: float) -> None:
         })
 
     st.dataframe(pd.DataFrame(cal_rows), use_container_width=True, hide_index=True)
+
+
+def render_actual_dividend_ledger_chart(data: dict) -> None:
+    st.divider()
+    st.markdown("#### 5) 📈 연도별 실제 수령 배당금 & 연간 누적 실적 (실제 입금 장부)")
+    st.caption("**'📅 월별 자산·배당 기록'** 탭에 누적된 실제 배당금 입금 내역을 연도별로 집계합니다. 해가 바뀌면 선택한 연도의 1월부터 새로 누적됩니다.")
+
+    history_map = {h["month"]: h for h in data.get("monthly_history", [])}
+    avail_years = sorted({
+        (2000 + int(m.split("/")[0]) if int(m.split("/")[0]) < 100 else int(m.split("/")[0]))
+        for m in history_map.keys()
+        if "/" in m and m.split("/")[0].isdigit()
+    } | {2026, 2027, datetime.now().year})
+
+    default_yr = 2027 if 2027 in avail_years else avail_years[-1]
+    sel_yr = st.selectbox(
+        "조회 연도 선택",
+        avail_years,
+        index=avail_years.index(default_yr),
+        format_func=lambda y: f"{y}년 실제 수령 배당 실적",
+        key="actual_div_year_sel",
+    )
+
+    yr_prefix = f"{sel_yr % 100:02d}"
+    months_yr = [f"{yr_prefix}/{m:02d}" for m in range(1, 13)]
+    div_m, div_c, cum = [], [], 0
+    for m in months_yr:
+        h = history_map.get(m)
+        if h and h.get("dividend_krw") is not None:
+            d_val = int(h["dividend_krw"])
+            cum += d_val
+            div_m.append(d_val)
+            div_c.append(cum)
+        else:
+            div_m.append(None)
+            div_c.append(None)
+
+    fig_div = go.Figure()
+    fig_div.add_trace(go.Bar(x=months_yr, y=div_m, name="월별 실제 수령액", marker_color="#2563eb"))
+    fig_div.add_trace(go.Scatter(x=months_yr, y=div_c, name="연간 누적 수령액", mode="lines+markers", line=dict(color="#dc2626", width=3), yaxis="y2"))
+    fig_div.update_layout(
+        height=320,
+        yaxis=dict(title="월별 배당금 (원)"),
+        yaxis2=dict(title="누적 배당금 (원)", overlaying="y", side="right"),
+        margin=dict(t=20, b=20, l=20, r=20),
+    )
+    st.plotly_chart(fig_div, use_container_width=True)
 
 
 def render_dividend_tax_analysis(data: dict, fx_rate: float) -> None:
@@ -2587,37 +2634,11 @@ with tab_dash:
     )
     st.plotly_chart(fig_bar, use_container_width=True)
 
-    history_map = {h["month"]: h for h in data.get("monthly_history", [])}
-    months_2027 = ["27/01", "27/02", "27/03", "27/04", "27/05", "27/06", "27/07", "27/08", "27/09", "27/10", "27/11", "27/12"]
-    div_m, div_c, cum = [], [], 0
-    for m in months_2027:
-        h = history_map.get(m)
-        if h and h.get("dividend_krw") is not None:
-            d_val = int(h["dividend_krw"])
-            cum += d_val
-            div_m.append(d_val)
-            div_c.append(cum)
-        else:
-            div_m.append(None)
-            div_c.append(None)
-
-    st.subheader("2027년 월별 배당금 & 누적 배당금")
-    fig_div = go.Figure()
-    fig_div.add_trace(go.Bar(x=months_2027, y=div_m, name="월별 배당금", marker_color="#2563eb"))
-    fig_div.add_trace(go.Scatter(x=months_2027, y=div_c, name="누적 배당금", mode="lines+markers", line=dict(color="#dc2626", width=3), yaxis="y2"))
-    fig_div.update_layout(
-        height=320,
-        yaxis=dict(title="월별 배당금 (원)"),
-        yaxis2=dict(title="누적 배당금 (원)", overlaying="y", side="right"),
-        margin=dict(t=20, b=20, l=20, r=20),
-    )
-    st.plotly_chart(fig_div, use_container_width=True)
-
 with tab_div:
     col_d1, col_d2 = st.columns([3, 1.3])
     with col_d1:
-        st.subheader("💰 배당 일정 D-Day · 정기/특별 구분 · 성장 Tracking")
-        st.caption("보유 종목의 차기/최신 배당락일 D-Day 카운트다운, 지급일, 정기/특별 배당 구분, 연도별 배당 추이 및 월별 캘린더를 한곳에서 관리합니다.")
+        st.subheader("💰 배당 일정 D-Day · 정기/특별 구분 · 성장 & 실적 통합")
+        st.caption("보유 종목의 배당락일 D-Day, 지급일, 성장 신호등, 연간 배당 지도(예상 패턴) 및 연도별 실제 수령 배당 실적을 한곳에서 확인합니다.")
     with col_d2:
         if st.button("📡 공식 배당 기록 자동 수집 실행", use_container_width=True, type="primary"):
             with st.spinner("보유 종목의 공식 배당 공시 기록 수집 중..."):
@@ -2635,7 +2656,6 @@ with tab_div:
         kst_today = datetime.now(timezone(timedelta(hours=9))).date()
         today_str = kst_today.strftime("%Y-%m-%d")
 
-        # 계좌별 세후 실효 배당률 반영 집계 (전 종목 통합)
         agg_all = {}
         for s in data.get("stocks", []):
             tk = (s.get("ticker") or "").strip()
@@ -2690,7 +2710,6 @@ with tab_div:
                 last_dps = float(t_info.get("last_received_dps") or 0)
                 div_badge = "정기"
 
-            # 차기 공시 배당락일 우선 D-Day 계산, 없으면 최근 배당락일 기준 경과일 표시
             target_ex = up_ex if (up_ex and len(up_ex) >= 10) else (last_ex if len(last_ex) >= 10 else "")
             d_day_label = "공시 대기"
             sort_group = 2
@@ -2856,6 +2875,7 @@ with tab_div:
 
     render_dividend_tax_analysis(data, fx_rate)
     render_monthly_dividend_calendar(data, fx_rate)
+    render_actual_dividend_ledger_chart(data)
 
 with tab_us_tax:
     render_us_capital_gains_simulator(data, fx_rate)
