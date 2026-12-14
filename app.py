@@ -1457,26 +1457,67 @@ def render_actual_dividend_ledger_chart(data: dict) -> None:
 
     yr_prefix = f"{sel_yr % 100:02d}"
     months_yr = [f"{yr_prefix}/{m:02d}" for m in range(1, 13)]
-    div_m, div_c, cum = [], [], 0
+    div_m_man, div_c_man, bar_labels, cum = [], [], [], 0
+
     for m in months_yr:
         h = history_map.get(m)
         if h and h.get("dividend_krw") is not None:
             d_val = int(h["dividend_krw"])
             cum += d_val
-            div_m.append(d_val)
-            div_c.append(cum)
+            d_man = round(d_val / 10_000, 1)
+            c_man = round(cum / 10_000, 1)
+            div_m_man.append(d_man)
+            div_c_man.append(c_man)
+            bar_labels.append(f"{d_man:,.1f}만" if d_val > 0 else "0")
         else:
-            div_m.append(None)
-            div_c.append(None)
+            div_m_man.append(None)
+            div_c_man.append(None)
+            bar_labels.append("")
+
+    valid_c = [v for v in div_c_man if v is not None]
+    y_upper = (max(valid_c) * 1.25) if (valid_c and max(valid_c) > 0) else 100.0
 
     fig_div = go.Figure()
-    fig_div.add_trace(go.Bar(x=months_yr, y=div_m, name="월별 실제 수령액", marker_color="#2563eb"))
-    fig_div.add_trace(go.Scatter(x=months_yr, y=div_c, name="연간 누적 수령액", mode="lines+markers", line=dict(color="#dc2626", width=3), yaxis="y2"))
+    fig_div.add_trace(go.Bar(
+        x=months_yr,
+        y=div_m_man,
+        name="월별 실제 수령액 (만 원)",
+        marker_color="#2563eb",
+        width=0.45,
+        text=bar_labels,
+        textposition="outside",
+        hovertemplate="%{x}<br>월 수령액: %{y:,.1f}만 원<extra></extra>",
+    ))
+    fig_div.add_trace(go.Scatter(
+        x=months_yr,
+        y=div_c_man,
+        name="연간 누적 수령액 (만 원)",
+        mode="lines+markers",
+        line=dict(color="#dc2626", width=3),
+        marker=dict(size=8),
+        yaxis="y2",
+        hovertemplate="%{x}<br>연간 누적: %{y:,.1f}만 원<extra></extra>",
+    ))
     fig_div.update_layout(
-        height=320,
-        yaxis=dict(title="월별 배당금 (원)"),
-        yaxis2=dict(title="누적 배당금 (원)", overlaying="y", side="right"),
-        margin=dict(t=20, b=20, l=20, r=20),
+        height=340,
+        bargap=0.35,
+        yaxis=dict(
+            title="월별 배당금 (만 원)",
+            range=[0, y_upper],
+            ticksuffix="만",
+            tickformat=",.0f",
+        ),
+        yaxis2=dict(
+            title="연간 누적 배당금 (만 원)",
+            overlaying="y",
+            side="right",
+            range=[0, y_upper],
+            ticksuffix="만",
+            tickformat=",.0f",
+            showgrid=False,
+        ),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+        margin=dict(t=40, b=20, l=20, r=20),
     )
     st.plotly_chart(fig_div, use_container_width=True)
 
