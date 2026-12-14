@@ -1411,7 +1411,7 @@ def render_monthly_dividend_calendar(data: dict, fx_rate: float) -> None:
     st.plotly_chart(fig_cal, use_container_width=True)
 
     if special_events_log:
-        with st.expander(f"⭐ 감지된 특별(비정기) 배당 상세 내역 ({len(special_events_log)}건)", expanded=True):
+        with st.expander(f"⭐ 감지된 특별(비정기) 배당 상세 내역 ({len(special_events_log)}건)", expanded=False):
             st.dataframe(pd.DataFrame(special_events_log), use_container_width=True, hide_index=True)
 
     cal_rows = []
@@ -1571,6 +1571,91 @@ def render_dividend_tax_analysis(data: dict, fx_rate: float) -> None:
         display_df[col_name] = display_df[col_name].map(lambda x: f"{int(x):,}" if int(x) > 0 else "-")
 
     st.dataframe(display_df, use_container_width=True, hide_index=True)
+
+
+def render_us_capital_gains_simulator(data: dict, fx_rate: float) -> None:
+    st.subheader("🧾 해외주식 양도소득세(연 250만 원 비과세) & 손익통산 시뮬레이터")
+    st.caption("일반 계좌 해외주식 매매차익은 연간 250만 원까지 기본공제(비과세)되며, 초과분에 대해서만 22%(지방소득세 포함) 양도소득세가 부과됩니다.")
+
+    stocks = data.get("stocks", [])
+    us_holdings = [
+        s for s in stocks
+        if (s.get("currency") or "").upper() == "USD"
+        and float(s.get("shares", 0)) > 0
+        and float(s.get("avg_price", 0)) > 0
+        and not any(k in str(s.get("account", "")).upper() for k in ["ISA", "연금", "IRP"])
+    ]
+
+    if not us_holdings:
+        st.info("매수 평단가가 입력된 일반 계좌 해외주식(USD) 종목이 없습니다. **'💹 주식 추가/수정/매도'** 탭에서 미국 종목의 평균 매수단가를 입력하시면 비과세 익절 주수가 자동 계산됩니다.")
+        return
+
+    c1, c2 = st.columns(2)
+    with c1:
+        already_realized = st.number_input(
+            "올해 이미 확정한 해외주식 실현 손익 (원)",
+            value=0,
+            step=100000,
+            help="올해 이미 매도하여 확정된 양도차익(손실은 마이너스 입력)이 있다면 입력하세요.",
+        )
+    with c2:
+        remaining_deduction = max(0, 2_500_000 - int(already_realized))
+        st.metric(
+            "남은 연 250만 원 비과세 한도",
+            f"{remaining_deduction:,}원",
+            delta="세금 0원 익절 가능 금액" if remaining_deduction > 0 else "한도 소진 (초과분 22% 과세)",
+        )
+
+    tax_rows = []
+    for s in us_holdings:
+        name = s.get("name", s.get("ticker", ""))
+        acc = s.get("account", "-")
+        shares = float(s.get("shares", 0))
+        avg_p = float(s.get("avg_price", 0))
+        cur_p = float(s.get("price", 0))
+
+        gain_per_share_krw = (cur_p - avg_p) * fx_rate
+        total_unrealized_krw = gain_per_share_krw * shares
+
+        if gain_per_share_krw > 0:
+            tax_free_shares = min(shares, int(remaining_deduction // gain_per_share_krw))
+            est_tax_all = max(0.0, (total_unrealized_krw - remaining_deduction) * 0.22)
+            action_guide = f"최대 {tax_free_shares:,.0f}주까지 세금 0원 익절 가능"
+        elif gain_per_share_krw < 0:
+            est_tax_all = 0.0
+            action_guide = f"전량 매도 시 {abs(int(round(total_unrealized_krw))):,}원 손실상계(절세) 활용 가능"
+        else:
+            est_tax_all = 0.0
+            action_guide = "평가손익 0원 (세금 없음)"
+
+        tax_rows.append({
+            "계좌": acc,
+            "종목명": name,
+            "보유수량": f"{shares:,.0f}주",
+            "현재 평가손익(원화)": f"{int(round(total_unrealized_krw)):+,}원",
+            "1주당 손익(원화)": f"{int(round(gain_per_share_krw)):+,}원",
+            "전량 매도시 예상 양도세": f"{int(round(est_tax_all)):,}원",
+            "절세 매도 가이드": action_guide,
+        })
+
+    st.dataframe(pd.DataFrame(tax_rows), use_container_width=True, hide_index=True)
+
+    st.divider()
+    st.markdown("##### 🎯 종목별 가상 매도 주수 양도세 시뮬레이션")
+    labels = [f"{s.get('name')} [{s.get('account')}] (보유 {int(s.get('shares', 0))}주)" for s in us_holdings]
+    sel_idx = st.selectbox("시뮬레이션할 해외주식 선택", range(len(labels)), format_func=lambda i: labels[i])
+    target_s = us_holdings[sel_idx]
+    max_sh = int(target_s.get("shares", 1))
+    sell_sh = st.slider("가상 매도 주수 선택", min_value=1, max_value=max(1, max_sh), value=min(10, max(1, max_sh)))
+
+    sim_gain_krw = (float(target_s.get("price", 0)) - float(target_s.get("avg_price", 0))) * fx_rate * sell_sh
+    net_taxable = max(0.0, (already_realized + sim_gain_krw) - 2_500_000)
+    sim_tax = net_taxable * 0.22
+
+    m1, m2, m3 = st.columns(3)
+    m1.metric("선택 주수 매도 시 양도차익", f"{int(round(sim_gain_krw)):+,}원")
+    m2.metric("250만 원 공제 후 과세표준", f"{int(round(net_taxable)):,}원")
+    m3.metric("예상 양도소득세 (22%)", f"{int(round(sim_tax)):,}원")
 
 
 def render_fx_sensitivity_analyzer(data: dict, calc: dict, current_fx: float) -> None:
@@ -2301,160 +2386,6 @@ def render_retirement_simulator(data: dict, calc: dict, fx_rate: float) -> None:
     st.dataframe(disp_sim_df[cols_to_show], use_container_width=True, hide_index=True)
 
 
-def render_tax_and_dividend_alert_module(data: dict, fx_rate: float) -> None:
-    st.markdown("---")
-    st.subheader("🛡️ 절세 & 배당 일정 인텔리전스 (Upgrade)")
-
-    stocks = data.get("stocks", [])
-    tracking = data.get("dividend_tracking", {})
-    kst_today = datetime.now(timezone(timedelta(hours=9))).date()
-
-    up_tab1, up_tab2 = st.tabs([
-        "⏰ 배당락일 D-Day 알림 센터",
-        "🧾 해외주식 양도세(250만 원 비과세) & 손익통산 시뮬레이터",
-    ])
-
-    with up_tab1:
-        st.caption("공시된 차기 배당락일(Ex-Dividend Date)을 추적합니다. 배당을 받으려면 배당락일 최소 1영업일 전(미국 기준)까지 매수를 완료해야 합니다.")
-        alert_rows = []
-        agg_by_ticker = {}
-        for s in stocks:
-            tk = (s.get("ticker") or "").strip()
-            if not tk:
-                continue
-            agg_by_ticker.setdefault(tk, {
-                "name": s.get("name", tk),
-                "shares": 0.0,
-                "currency": (s.get("currency") or "USD").upper(),
-            })
-            agg_by_ticker[tk]["shares"] += float(s.get("shares", 0))
-
-        for tk, info in agg_by_ticker.items():
-            tr = tracking.get(tk, {})
-            up_ex = str(tr.get("upcoming_ex_date") or "").strip()
-            up_pay = str(tr.get("upcoming_pay_date") or "-").strip()
-            last_dps = float(tr.get("last_received_dps") or 0)
-            if not last_dps and tr.get("history"):
-                last_dps = float(tr["history"][-1].get("dps", 0))
-
-            d_day_label = "공시 대기"
-            sort_key = 9999
-            if up_ex and len(up_ex) >= 10:
-                try:
-                    ex_dt = datetime.strptime(up_ex[:10], "%Y-%m-%d").date()
-                    diff = (ex_dt - kst_today).days
-                    sort_key = diff if diff >= 0 else 5000 + abs(diff)
-                    if diff == 0:
-                        d_day_label = "🔥 D-Day (오늘 배당락)"
-                    elif diff > 0:
-                        d_day_label = f"⏳ D-{diff}"
-                    else:
-                        d_day_label = f"경과 (D+{abs(diff)})"
-                except Exception:
-                    pass
-
-            est_krw = info["shares"] * last_dps * (fx_rate if info["currency"] == "USD" else 1.0) * 0.846
-            alert_rows.append({
-                "_sort": sort_key,
-                "상태": d_day_label,
-                "종목명": f"{info['name']} ({tk})",
-                "보유수량": f"{info['shares']:,.0f}주",
-                "차기 배당락일": up_ex if up_ex else "-",
-                "예상 지급일": up_pay if up_pay else "-",
-                "직전 1주당 배당": f"${last_dps:,.4f}" if info["currency"] == "USD" else f"{last_dps:,.0f}원",
-                "예상 세후 수령액": f"{int(round(est_krw)):,}원",
-            })
-
-        if alert_rows:
-            alert_rows.sort(key=lambda x: x["_sort"])
-            df_alert = pd.DataFrame(alert_rows).drop(columns=["_sort"])
-            st.dataframe(df_alert, use_container_width=True, hide_index=True)
-        else:
-            st.info("표시할 보유 종목 배당 정보가 없습니다. 상단의 시세·배당 갱신 버튼을 먼저 눌러주세요.")
-
-    with up_tab2:
-        st.caption("해외주식 매매차익은 연간 250만 원까지 기본공제(비과세)되며, 초과분에 대해서만 22%(지방소득세 포함) 양도소득세가 부과됩니다.")
-        us_holdings = [
-            s for s in stocks
-            if (s.get("currency") or "").upper() == "USD"
-            and float(s.get("shares", 0)) > 0
-            and float(s.get("avg_price", 0)) > 0
-            and not any(k in str(s.get("account", "")).upper() for k in ["ISA", "연금", "IRP"])
-        ]
-
-        if not us_holdings:
-            st.info("매수 평단가가 입력된 일반 계좌 해외주식(USD) 종목이 없습니다. (주식 추가/수정 탭에서 평단가를 입력하면 자동 계산됩니다.)")
-            return
-
-        c1, c2 = st.columns(2)
-        with c1:
-            already_realized = st.number_input(
-                "올해 이미 확정한 해외주식 실현 손익 (원)",
-                value=0,
-                step=100000,
-                help="올해 이미 매도하여 확정된 양도차익(손실은 마이너스 입력)이 있다면 입력하세요.",
-            )
-        with c2:
-            remaining_deduction = max(0, 2_500_000 - int(already_realized))
-            st.metric(
-                "남은 연 250만 원 비과세 한도",
-                f"{remaining_deduction:,}원",
-                delta="세금 0원 익절 가능 금액" if remaining_deduction > 0 else "한도 소진 (초과분 22% 과세)",
-            )
-
-        tax_rows = []
-        for idx, s in enumerate(us_holdings):
-            name = s.get("name", s.get("ticker", ""))
-            acc = s.get("account", "-")
-            shares = float(s.get("shares", 0))
-            avg_p = float(s.get("avg_price", 0))
-            cur_p = float(s.get("price", 0))
-
-            gain_per_share_krw = (cur_p - avg_p) * fx_rate
-            total_unrealized_krw = gain_per_share_krw * shares
-
-            if gain_per_share_krw > 0:
-                tax_free_shares = min(shares, int(remaining_deduction // gain_per_share_krw))
-                est_tax_all = max(0.0, (total_unrealized_krw - remaining_deduction) * 0.22)
-                action_guide = f"최대 {tax_free_shares:,.0f}주까지 세금 0원 익절 가능"
-            elif gain_per_share_krw < 0:
-                tax_free_shares = shares
-                est_tax_all = 0.0
-                action_guide = f"전량 매도 시 {abs(int(round(total_unrealized_krw))):,}원 손실상계(절세) 활용 가능"
-            else:
-                tax_free_shares = shares
-                est_tax_all = 0.0
-                action_guide = "평가손익 0원 (세금 없음)"
-
-            tax_rows.append({
-                "계좌": acc,
-                "종목명": name,
-                "보유수량": f"{shares:,.0f}주",
-                "현재 평가손익(원화)": f"{int(round(total_unrealized_krw)):+,}원",
-                "1주당 손익(원화)": f"{int(round(gain_per_share_krw)):+,}원",
-                "전량 매도시 예상 양도세": f"{int(round(est_tax_all)):,}원",
-                "절세 매도 가이드": action_guide,
-            })
-
-        st.dataframe(pd.DataFrame(tax_rows), use_container_width=True, hide_index=True)
-
-        st.markdown("##### 🎯 종목별 매도 주수 시뮬레이션")
-        labels = [f"{s.get('name')} [{s.get('account')}] (보유 {int(s.get('shares', 0))}주)" for s in us_holdings]
-        sel_idx = st.selectbox("시뮬레이션할 해외주식 선택", range(len(labels)), format_func=lambda i: labels[i])
-        target_s = us_holdings[sel_idx]
-        max_sh = int(target_s.get("shares", 1))
-        sell_sh = st.slider("가상 매도 주수 선택", min_value=1, max_value=max(1, max_sh), value=min(10, max(1, max_sh)))
-
-        sim_gain_krw = (float(target_s.get("price", 0)) - float(target_s.get("avg_price", 0))) * fx_rate * sell_sh
-        net_taxable = max(0.0, (already_realized + sim_gain_krw) - 2_500_000)
-        sim_tax = net_taxable * 0.22
-
-        m1, m2, m3 = st.columns(3)
-        m1.metric("선택 주수 매도 시 양도차익", f"{int(round(sim_gain_krw)):+,}원")
-        m2.metric("250만 원 공제 후 과세표준", f"{int(round(net_taxable)):,}원")
-        m3.metric("예상 양도소득세 (22%)", f"{int(round(sim_tax)):,}원")
-
-
 # ================= 메인 UI =================
 load_portfolio_state()
 data = st.session_state["portfolio_data"]
@@ -2575,9 +2506,10 @@ with st.expander("🧭 포트폴리오 실시간 강점 · 보완점 진단", ex
         for item_txt in weaknesses:
             st.warning(item_txt)
 
-tab_dash, tab_div, tab_fx, tab_rebal, tab_retire, tab_stock, tab_re_cash, tab_acc, tab_month = st.tabs([
+tab_dash, tab_div, tab_us_tax, tab_fx, tab_rebal, tab_retire, tab_stock, tab_re_cash, tab_acc, tab_month = st.tabs([
     "📈 리포트 & 차트",
     "💰 배당 일정 & 성장·캘린더",
+    "🧾 해외주식 양도세 절세",
     "💱 환율 민감도 & 임계환율",
     "⚖️ 목표 비중 & 리밸런싱",
     "🔮 은퇴 현금흐름 시뮬레이터",
@@ -2684,8 +2616,8 @@ with tab_dash:
 with tab_div:
     col_d1, col_d2 = st.columns([3, 1.3])
     with col_d1:
-        st.subheader("💰 핵심 보유 TOP 5 배당 일정 · 정기/특별 구분 · 성장 Tracking")
-        st.caption("주식 평가금액 비중 상위 5개 종목을 기준으로 공식 배당락일, 최근 배당수령일, 정기/특별 배당 구분 및 1주당 배당금 추이를 자동 추적합니다.")
+        st.subheader("💰 배당 일정 D-Day · 정기/특별 구분 · 성장 Tracking")
+        st.caption("보유 종목의 차기/최신 배당락일 D-Day 카운트다운, 지급일, 정기/특별 배당 구분, 연도별 배당 추이 및 월별 캘린더를 한곳에서 관리합니다.")
     with col_d2:
         if st.button("📡 공식 배당 기록 자동 수집 실행", use_container_width=True, type="primary"):
             with st.spinner("보유 종목의 공식 배당 공시 기록 수집 중..."):
@@ -2698,60 +2630,126 @@ with tab_div:
     top5_stocks = get_top5_stocks_by_weight(data, fx_rate)
 
     if not div_tracking:
-        st.info("아직 수집된 공식 배당 기록이 없습니다. 우측 상단 **'📡 공식 배당 기록 자동 수집 실행'** 버튼을 누르면 상위 5개 종목의 배당락일·최근 배당일·정기/특별 배당 구분 및 월별 캘린더가 자동으로 채워집니다.")
+        st.info("아직 수집된 공식 배당 기록이 없습니다. 우측 상단 **'📡 공식 배당 기록 자동 수집 실행'** 버튼을 누르면 보유 종목의 배당락일 D-Day·최근 배당일·정기/특별 배당 구분 및 월별 캘린더가 자동으로 채워집니다.")
     else:
-        today_str = datetime.now().strftime("%Y-%m-%d")
-        latest_summary_rows = []
-        top5_histories = {}
+        kst_today = datetime.now(timezone(timedelta(hours=9))).date()
+        today_str = kst_today.strftime("%Y-%m-%d")
 
-        for s in top5_stocks:
-            ticker = s.get("ticker", "")
-            name = s.get("name", ticker)
-            shares = float(s.get("shares", 0))
-            curr = s.get("currency", "USD").upper()
-            fx_mult = fx_rate if curr == "USD" else 1.0
-            is_kr = curr == "KRW"
-
-            t_info = div_tracking.get(ticker)
-            if not t_info or not t_info.get("history"):
+        # 계좌별 세후 실효 배당률 반영 집계 (전 종목 통합)
+        agg_all = {}
+        for s in data.get("stocks", []):
+            tk = (s.get("ticker") or "").strip()
+            if not tk:
                 continue
+            sh = float(s.get("shares", 0))
+            pr = float(s.get("price", 0))
+            curr = s.get("currency", "USD").upper()
+            fx_m = fx_rate if curr == "USD" else 1.0
+            acc_u = str(s.get("account", "")).upper()
+            if any(k in acc_u for k in ["연금", "IRP", "RIA", "DC", "DB"]):
+                net_m = 1.0
+            elif "ISA" in acc_u:
+                net_m = 0.901
+            else:
+                net_m = 0.846
 
-            hist = classify_dividend_events(t_info["history"])
-            top5_histories[name] = {"currency": curr, "history": hist}
+            entry = agg_all.setdefault(tk, {
+                "ticker": tk,
+                "name": s.get("name", tk),
+                "currency": curr,
+                "shares": 0.0,
+                "eval_krw": 0,
+                "net_weight_shares": 0.0,
+            })
+            entry["shares"] += sh
+            entry["eval_krw"] += round(sh * pr * fx_m)
+            entry["net_weight_shares"] += sh * net_m
 
-            past_evs = [e for e in hist if e["ex_div_date"] <= today_str]
-            recent_ev = past_evs[-1] if past_evs else hist[-1]
+        unified_rows = []
+        for tk, info in agg_all.items():
+            t_info = div_tracking.get(tk)
+            if not t_info:
+                continue
+            hist = classify_dividend_events(t_info.get("history", []))
+            up_ex = str(t_info.get("upcoming_ex_date") or "").strip()
+            up_pay = str(t_info.get("upcoming_pay_date") or "").strip()
+            is_kr = info["currency"] == "KRW"
 
-            last_ex = recent_ev["ex_div_date"]
-            last_pay = t_info.get("last_received_pay_date") or recent_ev.get("pay_date") or estimate_payment_date_from_ex(last_ex, is_kr)
-            if last_pay == "-" or last_pay > today_str:
-                last_pay = estimate_payment_date_from_ex(last_ex, is_kr)
+            if hist:
+                past_evs = [e for e in hist if e["ex_div_date"] <= today_str]
+                recent_ev = past_evs[-1] if past_evs else hist[-1]
+                last_ex = recent_ev["ex_div_date"]
+                last_pay = t_info.get("last_received_pay_date") or recent_ev.get("pay_date") or estimate_payment_date_from_ex(last_ex, is_kr)
+                if last_pay == "-" or last_pay > today_str:
+                    last_pay = estimate_payment_date_from_ex(last_ex, is_kr)
+                last_dps = float(recent_ev["dps"])
+                div_badge = "⭐ 특별" if recent_ev.get("div_type") == "특별" else "정기"
+            else:
+                last_ex = "-"
+                last_pay = "-"
+                last_dps = float(t_info.get("last_received_dps") or 0)
+                div_badge = "정기"
 
-            last_dps = float(recent_ev["dps"])
-            dps_fmt = format_dps_value(last_dps, curr)
-            est_payout_krw = round(last_dps * shares * fx_mult)
-            weight_pct = (round(shares * float(s["price"]) * fx_mult) / calc["stock_total_krw"] * 100) if calc["stock_total_krw"] else 0.0
-            div_badge = "⭐ 특별" if recent_ev.get("div_type") == "특별" else "정기"
+            # 차기 공시 배당락일 우선 D-Day 계산, 없으면 최근 배당락일 기준 경과일 표시
+            target_ex = up_ex if (up_ex and len(up_ex) >= 10) else (last_ex if len(last_ex) >= 10 else "")
+            d_day_label = "공시 대기"
+            sort_group = 2
+            sort_days = 9999
+            if target_ex:
+                try:
+                    ex_dt = datetime.strptime(target_ex[:10], "%Y-%m-%d").date()
+                    diff = (ex_dt - kst_today).days
+                    if diff == 0:
+                        d_day_label = "🔥 D-Day (오늘)"
+                        sort_group, sort_days = 0, 0
+                    elif diff > 0:
+                        d_day_label = f"⏳ D-{diff}"
+                        sort_group, sort_days = 0, diff
+                    else:
+                        d_day_label = f"지급완료/경과 (D+{abs(diff)})"
+                        sort_group, sort_days = 1, abs(diff)
+                except Exception:
+                    pass
 
-            latest_summary_rows.append({
-                "종목명": name,
-                "티커": ticker,
+            fx_m = fx_rate if info["currency"] == "USD" else 1.0
+            est_net_krw = round(last_dps * info["net_weight_shares"] * fx_m)
+            weight_pct = (info["eval_krw"] / calc["stock_total_krw"] * 100) if calc["stock_total_krw"] else 0.0
+
+            unified_rows.append({
+                "_sg": sort_group,
+                "_sd": sort_days,
+                "_ev": info["eval_krw"],
+                "일정 상태": d_day_label,
+                "종목명": f"{info['name']} ({tk})",
                 "주식비중": f"{weight_pct:.1f}%",
-                "배당구분": div_badge,
-                "최신 배당락일": last_ex,
-                "최근 배당지급일": last_pay,
-                "1주당 배당금": dps_fmt,
-                "합산수량": f"{shares:g}주",
-                "회차 배당금(세전)": f"{est_payout_krw:,}원",
+                "구분": div_badge,
+                "차기/최신 배당락일": up_ex if (up_ex and up_ex >= today_str) else last_ex,
+                "예상/최근 지급일": up_pay if (up_pay and up_pay >= today_str) else last_pay,
+                "직전 1주당 배당": format_dps_value(last_dps, info["currency"]),
+                "보유수량": f"{info['shares']:g}주",
+                "1회 예상 세후배당": f"{est_net_krw:,}원" if est_net_krw > 0 else "-",
             })
 
-        if latest_summary_rows:
-            st.markdown("#### 1) 핵심 TOP 5 종목 최신 배당락일 · 최근 배당지급일 · 정기/특별 구분")
-            st.dataframe(pd.DataFrame(latest_summary_rows), use_container_width=True, hide_index=True)
+        if unified_rows:
+            unified_rows.sort(key=lambda x: (x["_sg"], x["_sd"], -x["_ev"]))
+            st.markdown("#### 1) 보유 종목 배당락일 D-Day · 지급일 · 1회 예상 세후 배당금 (전 종목 통합)")
+            st.caption("다가오는 배당락일(D-Day 임박순)이 상단에 먼저 표시되며, 계좌별 세율(일반 15.4%, ISA 9.9%, 연금·RIA 비과세)을 자동 반영한 세후 수령액입니다.")
+            df_uni = pd.DataFrame(unified_rows).drop(columns=["_sg", "_sd", "_ev"])
+            st.dataframe(df_uni, use_container_width=True, hide_index=True)
+
+        top5_histories = {}
+        for s in top5_stocks:
+            tk = s.get("ticker", "")
+            t_info = div_tracking.get(tk)
+            if t_info and t_info.get("history"):
+                top5_histories[s.get("name", tk)] = {
+                    "currency": s.get("currency", "USD").upper(),
+                    "history": classify_dividend_events(t_info["history"]),
+                }
 
         if top5_histories:
             st.divider()
-            st.markdown("#### 2) 1주당 배당금 추이 (1년 이내: 월별 · 1년 초과: 연도별 총액) & 배당 성장 신호등")
+            st.markdown("#### 2) 핵심 TOP 5 1주당 배당금 추이 (1년 이내: 월별 · 1년 초과: 연도별 총액) & 배당 성장 신호등")
             st.caption("각 종목별로 직전 해 대비 연간 1주당 배당 총액이 증가했으면 🔵(배당 성장), 감소했으면 🔴(배당 감소) 신호등으로 표시하며, 특별 배당이 포함된 회차는 ⭐로 표기합니다.")
 
             now = datetime.now()
@@ -2858,6 +2856,9 @@ with tab_div:
 
     render_dividend_tax_analysis(data, fx_rate)
     render_monthly_dividend_calendar(data, fx_rate)
+
+with tab_us_tax:
+    render_us_capital_gains_simulator(data, fx_rate)
 
 with tab_fx:
     render_fx_sensitivity_analyzer(data, calc, fx_rate)
@@ -3132,5 +3133,3 @@ with tab_month:
         mime="application/json",
         use_container_width=True,
     )
-
-render_tax_and_dividend_alert_module(data, fx_rate)
