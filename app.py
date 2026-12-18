@@ -20,6 +20,26 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
+# ================= 모바일 터치 줌 방지 공통 차트 함수 =================
+PLOTLY_CONFIG = {
+    "displayModeBar": False,   # 우측 상단 줌/팬 툴바 숨김
+    "scrollZoom": False,       # 휠·핀치 스크롤 줌 차단
+    "doubleClick": False,      # 더블탭 줌/리셋 비활성화
+}
+
+
+def show_chart(fig):
+    """모바일 터치 스크롤 시 의도치 않은 줌·이동을 막고 툴팁만 허용"""
+    fig.update_layout(
+        dragmode=False,
+        xaxis=dict(fixedrange=True),
+        yaxis=dict(fixedrange=True),
+    )
+    if "yaxis2" in fig.layout:
+        fig.update_layout(yaxis2=dict(fixedrange=True))
+    st.plotly_chart(fig, use_container_width=True, config=PLOTLY_CONFIG)
+
+
 LOCAL_TARGET_DIR = r"C:\자산관리"
 LOCAL_DATA_FILE = os.path.join(LOCAL_TARGET_DIR, "portfolio_data.json") if os.name == "nt" else "portfolio_data.json"
 
@@ -1425,7 +1445,7 @@ def render_monthly_dividend_calendar(data: dict, fx_rate: float) -> None:
         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
         margin=dict(t=35, b=20, l=20, r=20),
     )
-    st.plotly_chart(fig_cal, use_container_width=True)
+    show_chart(fig_cal)
 
     if special_events_log:
         with st.expander(f"⭐ 감지된 특별(비정기) 배당 상세 내역 ({len(special_events_log)}건)", expanded=False):
@@ -1536,7 +1556,7 @@ def render_actual_dividend_ledger_chart(data: dict) -> None:
         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
         margin=dict(t=40, b=20, l=20, r=20),
     )
-    st.plotly_chart(fig_div, use_container_width=True)
+    show_chart(fig_div)
 
 
 def render_dividend_tax_analysis(data: dict, fx_rate: float) -> None:
@@ -1935,7 +1955,7 @@ def render_fx_sensitivity_analyzer(data: dict, calc: dict, current_fx: float) ->
         ))
         fig_fx_st.add_vline(x=current_fx, line_dash="dash", line_color="#16a34a", annotation_text="현재 환율")
         fig_fx_st.update_layout(height=300, xaxis=dict(title="원/달러 환율 (원)"), yaxis=dict(title="주식 평가액 (억 원)"), margin=dict(t=20, b=20, l=20, r=20))
-        st.plotly_chart(fig_fx_st, use_container_width=True)
+        show_chart(fig_fx_st)
 
     with c_ch2:
         st.markdown("##### 🧾 환율별 개인별 종합과세 소득 추이 (한도 2,000만 원)")
@@ -1957,7 +1977,7 @@ def render_fx_sensitivity_analyzer(data: dict, calc: dict, current_fx: float) ->
         fig_fx_tax.add_hline(y=2000, line_dash="dot", line_color="#dc2626", annotation_text="종합과세 기준 (2,000만 원)")
         fig_fx_tax.add_vline(x=current_fx, line_dash="dash", line_color="#16a34a")
         fig_fx_tax.update_layout(height=300, xaxis=dict(title="원/달러 환율 (원)"), yaxis=dict(title="과세 대상 금융소득 (만 원)"), margin=dict(t=20, b=20, l=20, r=20))
-        st.plotly_chart(fig_fx_tax, use_container_width=True)
+        show_chart(fig_fx_tax)
 
     st.dataframe(
         df_fx_sim[["환율 (USD/KRW)", "주식 평가액", "전체 순자산", "세후 연배당금", "세후 월배당금", "본인 종합과세 한도", "배우자 종합과세 한도"]],
@@ -2262,7 +2282,7 @@ def render_rebalancing_calculator(data: dict, calc: dict, fx_rate: float) -> Non
         yaxis=dict(title="비중 (%)"),
         margin=dict(t=20, b=20, l=20, r=20),
     )
-    st.plotly_chart(fig_rb, use_container_width=True)
+    show_chart(fig_rb)
 
 
 def render_retirement_simulator(data: dict, calc: dict, fx_rate: float) -> None:
@@ -2446,7 +2466,7 @@ def render_retirement_simulator(data: dict, calc: dict, fx_rate: float) -> None:
             line=dict(color="#16a34a", width=3),
         ))
         fig_cap.update_layout(height=320, yaxis=dict(title="금융자산 (억 원)"), margin=dict(t=15, b=15, l=15, r=15))
-        st.plotly_chart(fig_cap, use_container_width=True)
+        show_chart(fig_cap)
 
     with c_ch2:
         st.markdown("##### 💵 연도별 실수령 월 배당금 비교 (세금·건보료 차감후)")
@@ -2473,7 +2493,7 @@ def render_retirement_simulator(data: dict, calc: dict, fx_rate: float) -> None:
             line=dict(color="#dc2626", width=2, dash="dot"),
         ))
         fig_mo.update_layout(height=320, yaxis=dict(title="월 실수령 현금흐름 (만 원)"), margin=dict(t=15, b=15, l=15, r=15))
-        st.plotly_chart(fig_mo, use_container_width=True)
+        show_chart(fig_mo)
 
     st.markdown("#### 연도별 시뮬레이션 상세 표 (세후 · 건보료·종합과세 차감 후 실수령 기준)")
     disp_sim_df = pd.DataFrame(sim_rows)
@@ -2640,7 +2660,7 @@ with tab_dash:
             ]
         )
         fig_total.update_layout(height=300, margin=dict(t=10, b=10, l=10, r=10), showlegend=False)
-        st.plotly_chart(fig_total, use_container_width=True)
+        show_chart(fig_total)
 
     with c_pie2:
         st.subheader("미국 vs 국내 주식 비중")
@@ -2656,7 +2676,7 @@ with tab_dash:
             ]
         )
         fig_st.update_layout(height=300, margin=dict(t=10, b=10, l=10, r=10), showlegend=False)
-        st.plotly_chart(fig_st, use_container_width=True)
+        show_chart(fig_st)
 
     st.subheader("계좌별 주식 자산 요약")
     if calc["account_rows"]:
@@ -2692,7 +2712,7 @@ with tab_dash:
         yaxis=dict(title="전체 자산 (억 원)", range=[0, y_max_bar], ticksuffix="억"),
         margin=dict(t=25, b=20, l=20, r=20),
     )
-    st.plotly_chart(fig_bar, use_container_width=True)
+    show_chart(fig_bar)
 
 with tab_div:
     col_d1, col_d2 = st.columns([3, 1.3])
@@ -3213,5 +3233,3 @@ with tab_month:
         mime="application/json",
         use_container_width=True,
     )
-
-
