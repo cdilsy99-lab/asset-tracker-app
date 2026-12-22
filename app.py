@@ -1320,7 +1320,11 @@ with tabs[6]:
     st.subheader("기존 보유 종목·계좌 수정")
     stocks, acc_list = data.get("stocks", []), get_tracked_accounts(data)
     if stocks:
-        sel = st.selectbox("수정할 종목", range(len(stocks)), format_func=lambda i: f"{stocks[i]['name']} [{stocks[i].get('account','')}] {float(stocks[i]['shares']):g}주")
+        sel = st.selectbox(
+            "수정할 종목",
+            range(len(stocks)),
+            format_func=lambda i: f"{stocks[i]['name']} [{stocks[i].get('account','')}] {float(stocks[i]['shares']):g}주",
+        )
         t = stocks[sel]
         with st.form("edit_st"):
             c1, c2, c3 = st.columns(3)
@@ -1330,10 +1334,16 @@ with tabs[6]:
             n_ac = st.selectbox("보유 계좌", acc_list, index=acc_list.index(t["account"]) if t.get("account") in acc_list else 0)
             cus_ac = st.text_input("또는 새 계좌 직접 입력")
             b_sv, b_lv = st.columns(2)
-            if b_sv.form_submit_button("💾 저장", use_container_width=True, type="primary") or b_lv.form_submit_button("🔄 실시간 주가 반영 저장", use_container_width=True):
-                if cus_ac.strip() and is_valid_account_name(cus_ac): register_custom_account(data, cus_ac.strip()); n_ac = cus_ac.strip()
-                t.update({"shares": n_sh, "price": n_pr, "avg_price": n_av, "account": n_ac})
-                st.success(persist_portfolio_state(data)); st.rerun()
+            saved = b_sv.form_submit_button("💾 저장", use_container_width=True, type="primary")
+            live_saved = b_lv.form_submit_button("🔄 실시간 주가 반영 저장", use_container_width=True)
+            if saved or live_saved:
+                final_p = fetch_stock_price(t["ticker"], n_pr)[0] if live_saved else n_pr
+                if cus_ac.strip() and is_valid_account_name(cus_ac):
+                    register_custom_account(data, cus_ac.strip())
+                    n_ac = cus_ac.strip()
+                t.update({"shares": n_sh, "price": final_p, "avg_price": n_av, "account": n_ac})
+                st.success(persist_portfolio_state(data))
+                st.rerun()
 
     st.divider()
     st.subheader("신규 종목 추가")
@@ -1347,11 +1357,46 @@ with tabs[6]:
         aac = st.selectbox("계좌", acc_list)
         if st.form_submit_button("➕ 등록", use_container_width=True) and rtk.strip():
             tk, nm = (rtk.strip().upper(), cnm.strip() or rtk.strip().upper()) if mkt.startswith("USD") else resolve_kr_ticker(rtk, "KQ" if "코스닥" in mkt else "KS")
-            if cnm.strip(): nm = cnm.strip()
+            if cnm.strip():
+                nm = cnm.strip()
             fp = apr if apr > 0 else fetch_stock_price(tk, 0.0)[0]
-            stocks.append({"ticker": tk, "name": nm, "market": "US" if mkt.startswith("USD") else "KR", "shares": ash, "price": fp, "avg_price": aav, "currency": "USD" if mkt.startswith("USD") else "KRW", "account": aac})
-            st.success(persist_portfolio_state(data)); st.rerun()
+            stocks.append({
+                "ticker": tk, "name": nm, "market": "US" if mkt.startswith("USD") else "KR",
+                "shares": ash, "price": fp, "avg_price": aav,
+                "currency": "USD" if mkt.startswith("USD") else "KRW", "account": aac,
+            })
+            st.success(persist_portfolio_state(data))
+            st.rerun()
 
+    # ✅ 복구된 전량 매도 / 종목·계좌 삭제 섹션
+    st.divider()
+    st.subheader("전량 매도 / 종목·계좌 삭제 (현금 계좌 입금 연동)")
+    if stocks:
+        del_idx = st.selectbox(
+            "삭제할 종목·계좌 선택",
+            range(len(stocks)),
+            format_func=lambda i: f"{stocks[i]['name']} ({stocks[i]['ticker']}) — [{stocks[i].get('account','')}] {float(stocks[i]['shares']):g}주",
+            key="del_sel",
+        )
+        add_cash_chk = st.checkbox("매도 대금을 현금성(CMA) 계좌에 더하기")
+        cash_names = [c["name"] for c in data.get("cash", [])] or BASE_CASH_ACCOUNT_CHOICES
+        target_cash_acc = st.selectbox("입금할 현금 계좌", cash_names)
+        sell_amt_raw = st.text_input("입금할 매도 대금 (원 단위 숫자, 예: 15000000)", value="0")
+
+        if st.button("🗑️ 선택한 항목 삭제 실행", type="secondary", use_container_width=True):
+            removed = stocks.pop(del_idx)
+            if add_cash_chk:
+                amt = parse_krw_amount(sell_amt_raw, small_num_is_eok=False)
+                for c in data.setdefault("cash", []):
+                    if c["name"] == target_cash_acc:
+                        c["value_krw"] = int(c.get("value_krw", 0)) + amt
+                        c["note"] = f"{removed['name']} 매도 대금 입금"
+                        break
+                else:
+                    data["cash"].append({"name": target_cash_acc, "value_krw": amt, "note": f"{removed['name']} 매도 대금 입금"})
+            msg = persist_portfolio_state(data)
+            st.warning(f"{removed['name']} [{removed.get('account','')}] 삭제 완료 ({msg})")
+            st.rerun()
 with tabs[7]:
     st.subheader("🏠 부동산 시세 관리")
     re_list = data.setdefault("real_estate", [])
