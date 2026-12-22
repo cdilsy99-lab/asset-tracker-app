@@ -1319,7 +1319,7 @@ with tabs[5]: render_retirement_simulator(data, calc, fx_rate)
 with tabs[6]:
     stocks, acc_list = data.get("stocks", []), get_tracked_accounts(data)
 
-    # 1. 한 번에 끝나는 신규 종목 (+ 새 계좌 동시 생성) 등록
+    # 1. 신규 종목 (+ 새 계좌 동시 생성) 등록
     st.subheader("➕ 주식 추가 (새 계좌 동시 생성 가능)")
     st.caption("종목코드(예: SCHD, AAPL, 삼성전자, 005930)와 수량만 입력하세요. 영문은 미국(USD), 한글·숫자는 국내(KRW)로 자동 인식되며 현재가는 자동 조회됩니다.")
 
@@ -1343,7 +1343,6 @@ with tabs[6]:
             if not raw:
                 st.error("종목코드 또는 종목명을 입력해 주세요.")
             else:
-                # 시장 자동 판별: 한글 포함 또는 6자리 숫자 또는 .KS/.KQ 면 국내, 그 외 영문은 미국
                 is_kr = bool(re.search(r"[가-힣]", raw)) or (raw.isdigit() and len(raw) == 6) or raw.upper().endswith((".KS", ".KQ"))
                 if is_kr:
                     tk, nm = resolve_kr_ticker(raw, "KS")
@@ -1354,7 +1353,6 @@ with tabs[6]:
                 if cnm.strip():
                     nm = cnm.strip()
 
-                # 새 계좌 입력 시 자동 등록 및 우선 적용
                 final_acc = aac
                 if new_acc_in.strip():
                     if is_valid_account_name(new_acc_in):
@@ -1375,8 +1373,8 @@ with tabs[6]:
 
     st.divider()
 
-    # 2. 기존 보유 종목 수량/단가/계좌 수정
-st.subheader("✏️ 기존 보유 종목·계좌 수정")
+    # 2. 기존 보유 종목·종목명·티커·계좌 수정
+    st.subheader("✏️ 기존 보유 종목·계좌 수정")
     if stocks:
         sel = st.selectbox(
             "수정할 종목 선택",
@@ -1385,7 +1383,6 @@ st.subheader("✏️ 기존 보유 종목·계좌 수정")
         )
         t = stocks[sel]
         with st.form("edit_st"):
-            # ✅ 추가된 종목명 · 티커 수정 칸
             cn1, cn2 = st.columns(2)
             n_name = cn1.text_input("종목명", value=str(t.get("name", "")))
             n_tk = cn2.text_input("티커 (종목코드)", value=str(t.get("ticker", "")))
@@ -1417,6 +1414,7 @@ st.subheader("✏️ 기존 보유 종목·계좌 수정")
                 })
                 st.success(f"{final_name} ({final_tk}) 수정 완료! ({persist_portfolio_state(data)})")
                 st.rerun()
+
     st.divider()
 
     # 3. 전량 매도 / 종목·계좌 삭제 (현금 계좌 입금 연동)
