@@ -1027,12 +1027,12 @@ def render_rebalancing_calculator(data: dict, calc: dict, fx_rate: float) -> Non
         it = c["it"]
         if "적립식" in mode:
             alloc = round(new_cash * (max(0, c["diff"]) / sum_def)) if (sum_def > 0 and new_cash > 0) else 0
-            sh_est = 0 if it["ticker"] == "CASH_CMA" else int(alloc // it["unit_krw"])
+            sh_est = 0 if (it["ticker"] == "CASH_CMA" or it["unit_krw"] <= 0) else int(alloc // it["unit_krw"])
             ex_k = alloc if it["ticker"] == "CASH_CMA" else round(sh_est * it["unit_krw"])
             t_buy += ex_k
             act = f"🟢 매수 +{sh_est:,}주" if sh_est > 0 else ("🟢 현금 유보" if (it["ticker"]=="CASH_CMA" and ex_k>0) else "⏸️ 유지/보류")
         else:
-            sh_est = 0 if it["ticker"] == "CASH_CMA" else int(round(c["diff"] / it["unit_krw"]))
+            sh_est = 0 if (it["ticker"] == "CASH_CMA" or it["unit_krw"] <= 0) else int(round(c["diff"] / it["unit_krw"]))
             ex_k = c["diff"] if it["ticker"] == "CASH_CMA" else round(sh_est * it["unit_krw"])
             if ex_k > 0: t_buy += ex_k
             else: t_sell += abs(ex_k)
