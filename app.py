@@ -1317,11 +1317,69 @@ with tabs[4]: render_rebalancing_calculator(data, calc, fx_rate)
 with tabs[5]: render_retirement_simulator(data, calc, fx_rate)
 
 with tabs[6]:
-    st.subheader("기존 보유 종목·계좌 수정")
     stocks, acc_list = data.get("stocks", []), get_tracked_accounts(data)
+
+    # 1. 한 번에 끝나는 신규 종목 (+ 새 계좌 동시 생성) 등록
+    st.subheader("➕ 주식 추가 (새 계좌 동시 생성 가능)")
+    st.caption("종목코드(예: SCHD, AAPL, 삼성전자, 005930)와 수량만 입력하세요. 영문은 미국(USD), 한글·숫자는 국내(KRW)로 자동 인식되며 현재가는 자동 조회됩니다.")
+
+    with st.form("quick_add_st", clear_on_submit=True):
+        c1, c2 = st.columns(2)
+        rtk = c1.text_input("종목코드 또는 종목명 (필수)", placeholder="예: SCHD, AAPL, 삼성전자, 005930")
+        ash = c2.number_input("보유 수량 (필수)", min_value=0.0001, value=1.0, step=1.0)
+
+        c3, c4 = st.columns(2)
+        aac = c3.selectbox("기존 계좌 선택", acc_list)
+        new_acc_in = c4.text_input("또는 새 계좌 이름 입력 (입력 시 자동 생성·선택)", placeholder="예: 토스증권 (일반)")
+
+        with st.expander("선택 입력 (평단가 · 표시 이름 · 직접 단가 입력)", expanded=False):
+            sc1, sc2, sc3 = st.columns(3)
+            aav = sc1.number_input("평균 매수단가 (0이면 미입력)", min_value=0.0, value=0.0, step=0.01)
+            apr = sc2.number_input("현재가 직접 입력 (0이면 실시간 자동 조회)", min_value=0.0, value=0.0, step=0.01)
+            cnm = sc3.text_input("표시 이름 (비워두면 자동)")
+
+        if st.form_submit_button("✅ 종목(+새 계좌) 한 번에 추가", use_container_width=True, type="primary"):
+            raw = rtk.strip()
+            if not raw:
+                st.error("종목코드 또는 종목명을 입력해 주세요.")
+            else:
+                # 시장 자동 판별: 한글 포함 또는 6자리 숫자 또는 .KS/.KQ 면 국내, 그 외 영문은 미국
+                is_kr = bool(re.search(r"[가-힣]", raw)) or (raw.isdigit() and len(raw) == 6) or raw.upper().endswith((".KS", ".KQ"))
+                if is_kr:
+                    tk, nm = resolve_kr_ticker(raw, "KS")
+                    mkt, curr = "KR", "KRW"
+                else:
+                    tk, nm = raw.upper(), raw.upper()
+                    mkt, curr = "US", "USD"
+                if cnm.strip():
+                    nm = cnm.strip()
+
+                # 새 계좌 입력 시 자동 등록 및 우선 적용
+                final_acc = aac
+                if new_acc_in.strip():
+                    if is_valid_account_name(new_acc_in):
+                        register_custom_account(data, new_acc_in.strip())
+                        final_acc = new_acc_in.strip()
+                    else:
+                        st.warning("숫자만으로는 계좌명을 만들 수 없어 기존 선택 계좌로 등록합니다.")
+
+                fp = apr if apr > 0 else fetch_stock_price(tk, 0.0)[0]
+                stocks.append({
+                    "ticker": tk, "name": nm, "market": mkt,
+                    "shares": float(ash), "price": float(fp), "avg_price": float(aav),
+                    "currency": curr, "account": final_acc,
+                })
+                msg = persist_portfolio_state(data)
+                st.success(f"🎉 [{final_acc}] {nm} ({tk}) {ash:g}주 등록 완료! ({msg})")
+                st.rerun()
+
+    st.divider()
+
+    # 2. 기존 보유 종목 수량/단가/계좌 수정
+    st.subheader("✏️ 기존 보유 종목·계좌 수정")
     if stocks:
         sel = st.selectbox(
-            "수정할 종목",
+            "수정할 종목 선택",
             range(len(stocks)),
             format_func=lambda i: f"{stocks[i]['name']} [{stocks[i].get('account','')}] {float(stocks[i]['shares']):g}주",
         )
@@ -1331,10 +1389,10 @@ with tabs[6]:
             n_sh = c1.number_input("보유 수량", value=float(t["shares"]), min_value=0.0, step=1.0)
             n_pr = c2.number_input(f"현재 단가 ({t.get('currency','USD')})", value=float(t["price"]), min_value=0.0, step=0.01)
             n_av = c3.number_input("평균 매수단가", value=float(t.get("avg_price", 0) or 0), min_value=0.0, step=0.01)
-            n_ac = st.selectbox("보유 계좌", acc_list, index=acc_list.index(t["account"]) if t.get("account") in acc_list else 0)
-            cus_ac = st.text_input("또는 새 계좌 직접 입력")
+            n_ac = st.selectbox("보유 계좌 변경", acc_list, index=acc_list.index(t["account"]) if t.get("account") in acc_list else 0)
+            cus_ac = st.text_input("또는 새 계좌로 이동 (직접 입력)")
             b_sv, b_lv = st.columns(2)
-            saved = b_sv.form_submit_button("💾 저장", use_container_width=True, type="primary")
+            saved = b_sv.form_submit_button("💾 수정 저장", use_container_width=True, type="primary")
             live_saved = b_lv.form_submit_button("🔄 실시간 주가 반영 저장", use_container_width=True)
             if saved or live_saved:
                 final_p = fetch_stock_price(t["ticker"], n_pr)[0] if live_saved else n_pr
@@ -1346,31 +1404,9 @@ with tabs[6]:
                 st.rerun()
 
     st.divider()
-    st.subheader("신규 종목 추가")
-    with st.form("add_st"):
-        c1, c2, c3 = st.columns(3)
-        mkt = c1.selectbox("시장", ["USD (미국)", "KRW (코스피)", "KRW (코스닥)"])
-        rtk = c2.text_input("티커/종목명")
-        cnm = c3.text_input("표시 이름(선택)")
-        c4, c5, c6 = st.columns(3)
-        ash, aav, apr = c4.number_input("수량", 0.0, value=1.0), c5.number_input("평단가", 0.0, value=0.0), c6.number_input("현재가(0=자동)", 0.0, value=0.0)
-        aac = st.selectbox("계좌", acc_list)
-        if st.form_submit_button("➕ 등록", use_container_width=True) and rtk.strip():
-            tk, nm = (rtk.strip().upper(), cnm.strip() or rtk.strip().upper()) if mkt.startswith("USD") else resolve_kr_ticker(rtk, "KQ" if "코스닥" in mkt else "KS")
-            if cnm.strip():
-                nm = cnm.strip()
-            fp = apr if apr > 0 else fetch_stock_price(tk, 0.0)[0]
-            stocks.append({
-                "ticker": tk, "name": nm, "market": "US" if mkt.startswith("USD") else "KR",
-                "shares": ash, "price": fp, "avg_price": aav,
-                "currency": "USD" if mkt.startswith("USD") else "KRW", "account": aac,
-            })
-            st.success(persist_portfolio_state(data))
-            st.rerun()
 
-    # ✅ 복구된 전량 매도 / 종목·계좌 삭제 섹션
-    st.divider()
-    st.subheader("전량 매도 / 종목·계좌 삭제 (현금 계좌 입금 연동)")
+    # 3. 전량 매도 / 종목·계좌 삭제 (현금 계좌 입금 연동)
+    st.subheader("🗑️ 전량 매도 / 종목·계좌 삭제")
     if stocks:
         del_idx = st.selectbox(
             "삭제할 종목·계좌 선택",
