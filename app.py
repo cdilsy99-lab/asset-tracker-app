@@ -1376,33 +1376,47 @@ with tabs[6]:
     st.divider()
 
     # 2. 기존 보유 종목 수량/단가/계좌 수정
-    st.subheader("✏️ 기존 보유 종목·계좌 수정")
+st.subheader("✏️ 기존 보유 종목·계좌 수정")
     if stocks:
         sel = st.selectbox(
             "수정할 종목 선택",
             range(len(stocks)),
-            format_func=lambda i: f"{stocks[i]['name']} [{stocks[i].get('account','')}] {float(stocks[i]['shares']):g}주",
+            format_func=lambda i: f"{stocks[i]['name']} ({stocks[i].get('ticker','')}) [{stocks[i].get('account','')}] {float(stocks[i]['shares']):g}주",
         )
         t = stocks[sel]
         with st.form("edit_st"):
+            # ✅ 추가된 종목명 · 티커 수정 칸
+            cn1, cn2 = st.columns(2)
+            n_name = cn1.text_input("종목명", value=str(t.get("name", "")))
+            n_tk = cn2.text_input("티커 (종목코드)", value=str(t.get("ticker", "")))
+
             c1, c2, c3 = st.columns(3)
             n_sh = c1.number_input("보유 수량", value=float(t["shares"]), min_value=0.0, step=1.0)
             n_pr = c2.number_input(f"현재 단가 ({t.get('currency','USD')})", value=float(t["price"]), min_value=0.0, step=0.01)
             n_av = c3.number_input("평균 매수단가", value=float(t.get("avg_price", 0) or 0), min_value=0.0, step=0.01)
             n_ac = st.selectbox("보유 계좌 변경", acc_list, index=acc_list.index(t["account"]) if t.get("account") in acc_list else 0)
             cus_ac = st.text_input("또는 새 계좌로 이동 (직접 입력)")
+
             b_sv, b_lv = st.columns(2)
             saved = b_sv.form_submit_button("💾 수정 저장", use_container_width=True, type="primary")
             live_saved = b_lv.form_submit_button("🔄 실시간 주가 반영 저장", use_container_width=True)
             if saved or live_saved:
-                final_p = fetch_stock_price(t["ticker"], n_pr)[0] if live_saved else n_pr
+                final_tk = n_tk.strip().upper() or t.get("ticker", "")
+                final_name = n_name.strip() or t.get("name", "")
+                final_p = fetch_stock_price(final_tk, n_pr)[0] if live_saved else n_pr
                 if cus_ac.strip() and is_valid_account_name(cus_ac):
                     register_custom_account(data, cus_ac.strip())
                     n_ac = cus_ac.strip()
-                t.update({"shares": n_sh, "price": final_p, "avg_price": n_av, "account": n_ac})
-                st.success(persist_portfolio_state(data))
+                t.update({
+                    "name": final_name,
+                    "ticker": final_tk,
+                    "shares": n_sh,
+                    "price": final_p,
+                    "avg_price": n_av,
+                    "account": n_ac,
+                })
+                st.success(f"{final_name} ({final_tk}) 수정 완료! ({persist_portfolio_state(data)})")
                 st.rerun()
-
     st.divider()
 
     # 3. 전량 매도 / 종목·계좌 삭제 (현금 계좌 입금 연동)
