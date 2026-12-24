@@ -1076,7 +1076,7 @@ with tab_manage:
                         })
                         st.success(persist_portfolio_state(data))
                         st.rerun()
-    elif del_btn:
+    if del_btn:
                         data["stocks"] = [x for x in data["stocks"] if x is not s]
                         st.success(f"{s.get('name', s.get('ticker'))} 삭제 완료 ({persist_portfolio_state(data)})")
                         st.rerun()
