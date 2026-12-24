@@ -1036,9 +1036,9 @@ with tab_manage:
 
     st.divider()
 st.markdown(f"#### 3️⃣ 이 계좌 보유 종목 목록 & 수정·삭제 ({len(filtered_indices)}개)")
-    if not filtered_indices:
+if not filtered_indices:
         st.caption("이 계좌에는 아직 등록된 종목이 없습니다. 위에서 종목과 주식 수를 입력해 추가해 보세요.")
-    else:
+else:
         for idx in filtered_indices:
             s = stocks[idx]
             with st.expander(f"**{s['name']}** ({s['ticker']}) — **{float(s['shares']):g}주** | 현재가: {s['price']:,.2f} {s['currency']}", expanded=False):
