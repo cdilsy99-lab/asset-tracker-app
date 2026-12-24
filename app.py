@@ -99,24 +99,37 @@ def make_account_label(owner: str, broker: str, acc_type: str) -> str:
 
 
 def parse_account_fields(s: dict) -> tuple:
-    """기존 문자열 account 필드에서도 owner, broker, account_type을 자동 분리"""
-    if s.get("owner") and s.get("broker") and s.get("account_type"):
-        return s["owner"], s["broker"], s["account_type"]
+    """기존 문자열 account 필드에서도 owner, broker, account_type을 자동 분리 (우리사주 -> 한국증권금융 우선 교정)"""
     raw = str(s.get("account") or "")
-    owner = "배우자" if any(k in raw for k in ("배우자", "와이프", "SPOUSE")) else "본인"
-    acc_type = "일반"
-    for t in ("우리사주", "ISA", "RIA", "연금저축", "IRP", "일반"):
-        if t.upper() in raw.upper():
-            acc_type = t
-            break
-    broker = "기타증권"
-    for b in KR_BROKERS:
-        short = b.replace("증권", "").replace("투자", "")
-        if short and short in raw:
-            broker = b
-            break
-    return owner, broker, acc_type
+    owner = s.get("owner") or ("배우자" if any(k in raw for k in ("배우자", "와이프", "SPOUSE")) else "본인")
 
+    acc_type = s.get("account_type")
+    if not acc_type:
+        acc_type = "일반"
+        for t in ("우리사주", "ISA", "RIA", "연금저축", "IRP", "일반"):
+            if t.upper() in raw.upper():
+                acc_type = t
+                break
+
+    # ✅ 우리사주 계좌이거나 '증권금융'이 포함되면 무조건 한국증권금융으로 교정
+    if acc_type == "우리사주" or "증권금융" in raw:
+        return owner, "한국증권금융", acc_type
+
+    broker = s.get("broker")
+    if not broker:
+        broker = "기타증권"
+        for b in KR_BROKERS:
+            if b in raw:
+                broker = b
+                break
+        else:
+            for b in KR_BROKERS:
+                short = b.replace("증권", "").replace("투자", "")
+                if short and short in raw:
+                    broker = b
+                    break
+
+    return owner, broker, acc_type
 
 def sanitize_portfolio(data: dict) -> dict:
     for s in data.get("stocks", []):
