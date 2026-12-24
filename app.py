@@ -1038,14 +1038,23 @@ with tab_manage:
                     del_btn = bc3.form_submit_button("🗑️ 종목 삭제", use_container_width=True)
 
                     if save_btn or live_btn:
+if save_btn or live_btn:
                         final_tk = e_tk.strip().upper() or s["ticker"]
+                        # ✅ 티커가 .KS/.KQ로 끝나면 자동으로 국내(KRW), 아니면 미국(USD)으로 통화 교정
+                        is_kr_tk = final_tk.endswith((".KS", ".KQ"))
+                        final_curr = "KRW" if is_kr_tk else "USD"
+                        final_mkt = "KR" if is_kr_tk else "US"
                         final_p = fetch_stock_price(final_tk, e_pr)[0] if live_btn else e_pr
-                        s.update({"name": e_name.strip() or s["name"], "ticker": final_tk, "shares": e_sh, "price": final_p, "avg_price": e_av})
+                        s.update({
+                            "name": e_name.strip() or s["name"],
+                            "ticker": final_tk,
+                            "market": final_mkt,
+                            "currency": final_curr,
+                            "shares": e_sh,
+                            "price": final_p,
+                            "avg_price": e_av,
+                        })
                         st.success(persist_portfolio_state(data))
-                        st.rerun()
-                    if del_btn:
-                        removed = stocks.pop(idx)
-                        st.warning(f"{removed['name']} 삭제 완료 ({persist_portfolio_state(data)})")
                         st.rerun()
 
 with tab_re_cash:
