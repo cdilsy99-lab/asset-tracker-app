@@ -306,13 +306,33 @@ def fetch_latest_fx_usd_krw(fallback_fx: float) -> tuple:
 
 
 def fetch_stock_price(ticker: str, fallback_price: float) -> tuple:
+    tk = (ticker or "").strip().upper()
+    headers = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
+
+    # 1. 국내 주식(.KS / .KQ / 6자리 숫자): 네이버 금융 실시간 API 우선 조회
+    is_kr = tk.endswith((".KS", ".KQ")) or (tk.isdigit() and len(tk) == 6)
+    if is_kr:
+        code = tk.split(".")[0]
+        try:
+            url = f"https://m.stock.naver.com/api/stock/{code}/basic"
+            with urlopen(Request(url, headers=headers), timeout=4) as resp:
+                p = json.loads(resp.read().decode("utf-8"))
+                raw_price = str(p.get("closePrice") or "").replace(",", "").strip()
+                if raw_price:
+                    return float(raw_price), "네이버 금융 실시간"
+        except Exception:
+            pass
+
+    # 2. 미국 주식 또는 네이버 금융 실패 시: Yahoo Finance 조회 (User-Agent 포함)
     try:
-        with urlopen(f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(ticker)}?range=1d&interval=1m", timeout=4) as resp:
+        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(tk)}?range=1d&interval=1m"
+        with urlopen(Request(url, headers=headers), timeout=4) as resp:
             price = json.loads(resp.read().decode("utf-8"))["chart"]["result"][0]["meta"].get("regularMarketPrice")
             if price:
-                return float(price), "실시간 조회"
+                return float(price), "Yahoo Finance 실시간"
     except Exception:
         pass
+
     return float(fallback_price), "저장 단가"
 
 
