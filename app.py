@@ -1035,50 +1035,50 @@ with tab_manage:
                 st.rerun()
 
     st.divider()
-st.markdown(f"#### 3️⃣ 이 계좌 보유 종목 목록 & 수정·삭제 ({len(filtered_indices)}개)")
-if not filtered_indices:
-        st.caption("이 계좌에는 아직 등록된 종목이 없습니다. 위에서 종목과 주식 수를 입력해 추가해 보세요.")
-else:
-        for idx in filtered_indices:
-            s = stocks[idx]
-            with st.expander(f"**{s['name']}** ({s['ticker']}) — **{float(s['shares']):g}주** | 현재가: {s['price']:,.2f} {s['currency']}", expanded=False):
-                with st.form(f"edit_item_{idx}"):
-                    ec1, ec2, ec3 = st.columns(3)
-                    e_name = ec1.text_input("종목명", value=str(s["name"]), key=f"en_{idx}")
-                    e_tk = ec2.text_input("티커", value=str(s["ticker"]), key=f"et_{idx}")
-                    e_sh = ec3.number_input("주식 수", min_value=0.0, value=float(s["shares"]), step=1.0, key=f"es_{idx}")
-
-                    ec4, ec5 = st.columns(2)
-                    e_pr = ec4.number_input(f"현재 단가 ({s['currency']})", min_value=0.0, value=float(s["price"]), step=0.01, key=f"ep_{idx}")
-                    e_av = ec5.number_input("평단가", min_value=0.0, value=float(s.get("avg_price", 0) or 0), step=0.01, key=f"ea_{idx}")
-
-                    bc1, bc2, bc3 = st.columns(3)
-                    save_btn = bc1.form_submit_button("💾 수정 저장", use_container_width=True, type="primary")
-                    live_btn = bc2.form_submit_button("🔄 시세 반영 저장", use_container_width=True)
-                    del_btn = bc3.form_submit_button("🗑️ 종목 삭제", use_container_width=True)
-
-                    if save_btn or live_btn:
-                        final_tk = e_tk.strip().upper() or s["ticker"]
-                        is_kr_tk = final_tk.endswith((".KS", ".KQ"))
-                        final_curr = "KRW" if is_kr_tk else "USD"
-                        final_mkt = "KR" if is_kr_tk else "US"
-                        final_p = fetch_stock_price(final_tk, e_pr)[0] if live_btn else e_pr
-                        s.update({
-                            "name": e_name.strip() or s["name"],
-                            "ticker": final_tk,
-                            "market": final_mkt,
-                            "currency": final_curr,
-                            "shares": e_sh,
-                            "price": final_p,
-                            "avg_price": e_av,
-                        })
-                        st.success(persist_portfolio_state(data))
-                        st.rerun()
-
-                    if del_btn:
-                        data["stocks"] = [x for x in data["stocks"] if x is not s]
-                        st.success(f"{s.get('name', s.get('ticker'))} 삭제 완료 ({persist_portfolio_state(data)})")
-                        st.rerun()
+    st.markdown(f"#### 3️⃣ 이 계좌 보유 종목 목록 & 수정·삭제 ({len(filtered_indices)}개)")
+    if not filtered_indices:
+            st.caption("이 계좌에는 아직 등록된 종목이 없습니다. 위에서 종목과 주식 수를 입력해 추가해 보세요.")
+    else:
+            for idx in filtered_indices:
+                s = stocks[idx]
+                with st.expander(f"**{s['name']}** ({s['ticker']}) — **{float(s['shares']):g}주** | 현재가: {s['price']:,.2f} {s['currency']}", expanded=False):
+                    with st.form(f"edit_item_{idx}"):
+                        ec1, ec2, ec3 = st.columns(3)
+                        e_name = ec1.text_input("종목명", value=str(s["name"]), key=f"en_{idx}")
+                        e_tk = ec2.text_input("티커", value=str(s["ticker"]), key=f"et_{idx}")
+                        e_sh = ec3.number_input("주식 수", min_value=0.0, value=float(s["shares"]), step=1.0, key=f"es_{idx}")
+    
+                        ec4, ec5 = st.columns(2)
+                        e_pr = ec4.number_input(f"현재 단가 ({s['currency']})", min_value=0.0, value=float(s["price"]), step=0.01, key=f"ep_{idx}")
+                        e_av = ec5.number_input("평단가", min_value=0.0, value=float(s.get("avg_price", 0) or 0), step=0.01, key=f"ea_{idx}")
+    
+                        bc1, bc2, bc3 = st.columns(3)
+                        save_btn = bc1.form_submit_button("💾 수정 저장", use_container_width=True, type="primary")
+                        live_btn = bc2.form_submit_button("🔄 시세 반영 저장", use_container_width=True)
+                        del_btn = bc3.form_submit_button("🗑️ 종목 삭제", use_container_width=True)
+    
+                        if save_btn or live_btn:
+                            final_tk = e_tk.strip().upper() or s["ticker"]
+                            is_kr_tk = final_tk.endswith((".KS", ".KQ"))
+                            final_curr = "KRW" if is_kr_tk else "USD"
+                            final_mkt = "KR" if is_kr_tk else "US"
+                            final_p = fetch_stock_price(final_tk, e_pr)[0] if live_btn else e_pr
+                            s.update({
+                                "name": e_name.strip() or s["name"],
+                                "ticker": final_tk,
+                                "market": final_mkt,
+                                "currency": final_curr,
+                                "shares": e_sh,
+                                "price": final_p,
+                                "avg_price": e_av,
+                            })
+                            st.success(persist_portfolio_state(data))
+                            st.rerun()
+    
+                        if del_btn:
+                            data["stocks"] = [x for x in data["stocks"] if x is not s]
+                            st.success(f"{s.get('name', s.get('ticker'))} 삭제 완료 ({persist_portfolio_state(data)})")
+                            st.rerun()
 
 with tab_re_cash:
     st.subheader("🏠 부동산 시세 관리")
