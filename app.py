@@ -1035,7 +1035,7 @@ with tab_manage:
                 st.rerun()
 
     st.divider()
-    st.markdown(f"#### 3️⃣ 이 계좌 보유 종목 목록 & 수정·삭제 ({len(filtered_indices)}개)")
+st.markdown(f"#### 3️⃣ 이 계좌 보유 종목 목록 & 수정·삭제 ({len(filtered_indices)}개)")
     if not filtered_indices:
         st.caption("이 계좌에는 아직 등록된 종목이 없습니다. 위에서 종목과 주식 수를 입력해 추가해 보세요.")
     else:
@@ -1058,9 +1058,7 @@ with tab_manage:
                     del_btn = bc3.form_submit_button("🗑️ 종목 삭제", use_container_width=True)
 
                     if save_btn or live_btn:
-
                         final_tk = e_tk.strip().upper() or s["ticker"]
-                        # ✅ 티커가 .KS/.KQ로 끝나면 자동으로 국내(KRW), 아니면 미국(USD)으로 통화 교정
                         is_kr_tk = final_tk.endswith((".KS", ".KQ"))
                         final_curr = "KRW" if is_kr_tk else "USD"
                         final_mkt = "KR" if is_kr_tk else "US"
@@ -1076,7 +1074,8 @@ with tab_manage:
                         })
                         st.success(persist_portfolio_state(data))
                         st.rerun()
-    if del_btn:
+
+                    if del_btn:
                         data["stocks"] = [x for x in data["stocks"] if x is not s]
                         st.success(f"{s.get('name', s.get('ticker'))} 삭제 완료 ({persist_portfolio_state(data)})")
                         st.rerun()
