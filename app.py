@@ -93,6 +93,13 @@ KR_STOCK_PRESETS = {
     "TIGER 미국S&P500": ("360750.KS", "TIGER 미국S&P500"), "360750": ("360750.KS", "TIGER 미국S&P500"),
     "TIGER 미국배당다우존스": ("458730.KS", "TIGER 미국배당다우존스"), "458730": ("458730.KS", "TIGER 미국배당다우존스"),
     "ACE KRX금현물": ("411060.KS", "ACE KRX금현물"), "411060": ("411060.KS", "ACE KRX금현물"),
+    # 주요 상장형 TDF ETF
+    "TIGER TDF2045": ("429010.KS", "TIGER TDF2045"),
+    "KODEX TDF2030액티브": ("433500.KS", "KODEX TDF2030액티브"),
+    "KODEX TDF2040액티브": ("433510.KS", "KODEX TDF2040액티브"),
+    "KODEX TDF2050액티브": ("433520.KS", "KODEX TDF2050액티브"),
+    "ACE TDF2030액티브": ("434720.KS", "ACE TDF2030액티브"),
+    "ACE TDF2050액티브": ("434740.KS", "ACE TDF2050액티브"),
 }
 
 
@@ -532,13 +539,44 @@ def calculate_portfolio(data: dict, fx_rate: float) -> dict:
         ar["비중(%)"] = round(ar["평가금액"] / st_tot * 100, 1) if st_tot else 0.0
         ar["보유종목"] = ", ".join(ar["보유종목"])
 
-    # ✅ 연금 합계 계산 (공적연금 / 개인연금 / 퇴직연금)
+    # ✅ 연금 합계 계산 (공적연금 / 개인연금 / 퇴직연금 — 종목형 + 금액형 모두 합산)
     pensions = data.get("pensions", [])
-    pension_pub = sum(int(p.get("value_krw", 0) or 0) for p in pensions if p.get("category") == "공적연금")
-    pension_pri = sum(int(p.get("value_krw", 0) or 0) for p in pensions if p.get("category") == "개인연금")
-    pension_ret = sum(int(p.get("value_krw", 0) or 0) for p in pensions if p.get("category") == "퇴직연금")
-    pension_tot = pension_pub + pension_pri + pension_ret
+    pension_pub = 0
+    pension_pri = 0
+    pension_ret = 0
+    pension_stock_rows = []
 
+    for p in pensions:
+        cat = p.get("category", "개인연금")
+        if p.get("is_holding") or p.get("ticker"):
+            sh = float(p.get("shares", 0) or 0)
+            pr = float(p.get("price", 0) or 0)
+            avg_p = float(p.get("avg_price", 0) or 0)
+            is_usd = str(p.get("currency", "KRW")).upper() == "USD"
+            fx_m = fx_rate if is_usd else 1.0
+            krw_val = round(sh * pr * fx_m)
+            pension_stock_rows.append({
+                "명의": p.get("owner", "본인"),
+                "연금유형": cat,
+                "증권사": p.get("broker", "기타"),
+                "종목명": p.get("name", ""),
+                "티커": p.get("ticker", ""),
+                "보유수량": sh,
+                "현재단가": f"${pr:,.2f}" if is_usd else f"{pr:,.0f}원",
+                "수익률": f"{(pr - avg_p) / avg_p * 100:+.1f}%" if avg_p > 0 else "-",
+                "평가금액(원)": krw_val,
+            })
+        else:
+            krw_val = int(p.get("value_krw", 0) or 0)
+
+        if cat == "공적연금":
+            pension_pub += krw_val
+        elif cat == "퇴직연금":
+            pension_ret += krw_val
+        else:
+            pension_pri += krw_val
+
+    pension_tot = pension_pub + pension_pri + pension_ret
     re_tot = sum(int(x.get("value_krw", 0)) for x in data.get("real_estate", []))
     cash_tot = sum(int(x.get("value_krw", 0)) for x in data.get("cash", []))
 
@@ -546,6 +584,7 @@ def calculate_portfolio(data: dict, fx_rate: float) -> dict:
         "fx_rate": fx_rate,
         "stock_rows": stock_rows,
         "account_rows": acc_rows,
+        "pension_stock_rows": pension_stock_rows,
         "us_total_usd": us_usd,
         "us_total_krw": us_krw,
         "kr_total_krw": kr_krw,
@@ -755,7 +794,7 @@ def render_us_capital_gains_simulator(data: dict, fx_rate: float) -> None:
     st.subheader("🧾 해외주식 양도소득세(연 250만 원 비과세) & 손익통산 시뮬레이터")
     us_h = [s for s in data.get("stocks", []) if s.get("currency", "").upper() == "USD" and float(s.get("shares", 0)) > 0 and float(s.get("avg_price", 0)) > 0 and parse_account_fields(s)[2] == "일반"]
     if not us_h:
-        st.info("매수 평단가가 입력된 일반 계좌 해외주식(USD) 종목이 없습니다. **'💹 계좌·종목 관리'** 탭에서 평단가를 입력해 주세요.")
+        st.info("매수 평단가가 입력된 일반 계좌 해외주식(USD) 종목이 없습니다. **'💹 증권 계좌·종목 관리'** 탭에서 평단가를 입력해 주세요.")
         return
     c1, c2 = st.columns(2)
     already = c1.number_input("올해 이미 확정한 해외주식 실현 손익 (원)", value=0, step=100000)
@@ -880,6 +919,15 @@ if b1.button("🔄 실시간 시세·환율·배당 갱신", use_container_width
                 if "실시간" in p_cache[tk][1]:
                     s["price"] = p_cache[tk][0]
                     updated.add(tk)
+        # ✅ 연금(IRP·퇴직연금·개인연금)에 등록된 ETF / TDF 실시간 시세 자동 갱신
+        for p in data.get("pensions", []):
+            tk = (p.get("ticker") or "").strip()
+            if tk and tk != "MANUAL":
+                if tk not in p_cache:
+                    p_cache[tk] = fetch_stock_price(tk, float(p.get("price", 0) or 0))
+                if "실시간" in p_cache[tk][1]:
+                    p["price"] = p_cache[tk][0]
+                    updated.add(tk)
         d_ok, d_tot = sync_all_official_dividends(data)
         msg = persist_portfolio_state(data)
         st.session_state.pop("bench_cache", None)
@@ -893,7 +941,7 @@ if b2.button("☁️ 클라우드 새로고침", use_container_width=True):
 fx_rate = float(data["meta"].get("fx_usd_krw", 1325.955))
 calc = calculate_portfolio(data, fx_rate)
 
-# ✅ 상단 KPI: 전체 자산(증권+연금+부동산+현금), 증권+연금 합계, 연금 별도, 부동산/현금
+# ✅ 상단 KPI: 전체 자산(증권+연금+부동산+현금), 증권, 연금, 부동산/현금, 환율
 k1, k2, k3, k4, k5 = st.columns(5)
 k1.metric("전체 자산 합계", f"{calc['total_asset_krw']/1e8:.2f}억 원", f"{calc['total_asset_krw']:,}원")
 k2.metric("증권 (주식·ETF)", f"{calc['stock_total_krw']/1e8:.2f}억 원", f"미 {calc['us_total_krw']/1e8:.2f}억 / 국 {calc['kr_total_krw']/1e8:.2f}억")
@@ -946,19 +994,26 @@ with tab_dash:
         df_a["평가금액"] = df_a["평가금액"].map(lambda x: f"{x:,}원")
         st.dataframe(df_a, use_container_width=True, hide_index=True)
 
-    st.subheader("연금 계좌별 자산 요약 (공적·개인·퇴직)")
-    pensions_list = data.get("pensions", [])
-    if pensions_list:
-        df_p = pd.DataFrame([{
+    st.subheader("연금 계좌 보유 종목 (IRP · 퇴직연금 · 개인연금)")
+    if calc["pension_stock_rows"]:
+        df_ps = pd.DataFrame(calc["pension_stock_rows"])
+        df_ps["평가금액(원)"] = df_ps["평가금액(원)"].map(lambda x: f"{x:,}원")
+        st.dataframe(df_ps, use_container_width=True, hide_index=True)
+
+    manual_pensions = [p for p in data.get("pensions", []) if not (p.get("is_holding") or p.get("ticker"))]
+    if manual_pensions:
+        st.subheader("연금 총액 항목 (공적연금 · 공모펀드 등)")
+        df_pm = pd.DataFrame([{
             "명의": p.get("owner", "본인"),
-            "연금유형": p.get("category", "개인연금"),
+            "연금유형": p.get("category", "공적연금"),
             "기관 / 상품명": p.get("name", ""),
             "평가액(원)": f"{int(p.get('value_krw', 0) or 0):,}원",
             "월 납입액": f"{int(p.get('monthly_krw', 0) or 0):,}원" if p.get("monthly_krw") else "-",
             "메모": p.get("note", ""),
-        } for p in pensions_list])
-        st.dataframe(df_p, use_container_width=True, hide_index=True)
-    else:
+        } for p in manual_pensions])
+        st.dataframe(df_pm, use_container_width=True, hide_index=True)
+
+    if not calc["pension_stock_rows"] and not manual_pensions:
         st.caption("등록된 연금 계좌가 없습니다. **'🏦 연금 관리'** 탭에서 공적연금·개인연금·퇴직연금을 추가해 보세요.")
 
     st.subheader("전 종목 상세 평가 내역 (증권)")
@@ -1132,10 +1187,10 @@ with tab_manage:
                         st.success(f"{s.get('name', s.get('ticker'))} 삭제 완료 ({persist_portfolio_state(data)})")
                         st.rerun()
 
-# ================= 신규 연금 관리 탭 (공적·개인·퇴직) =================
+# ================= 고도화된 연금 관리 탭 (증권 계좌형 + 공적연금) =================
 with tab_pension:
-    st.subheader("🏦 연금 자산 관리 (공적연금 · 개인연금 · 퇴직연금)")
-    st.caption("증권 계좌와 분리하여 관리하며, 상단 **전체 자산 합계**에는 **증권 + 연금 + 부동산 + CMA**가 자동으로 합산됩니다.")
+    st.subheader("🏦 연금 자산 관리 (개인연금 · IRP · 퇴직연금 · 공적연금)")
+    st.caption("IRP·퇴직연금·개인연금은 **증권 계좌처럼 증권사·종목(ETF·TDF)·수량**으로 기록하며, 상단 갱신 버튼 클릭 시 시세가 자동 업데이트됩니다.")
 
     pensions = data.setdefault("pensions", [])
 
@@ -1143,78 +1198,150 @@ with tab_pension:
     pm1.metric("연금 합계", f"{calc['pension_total_krw']:,.0f}원")
     pm2.metric("공적연금", f"{calc['pension_pub_krw']:,.0f}원")
     pm3.metric("개인연금", f"{calc['pension_pri_krw']:,.0f}원")
-    pm4.metric("퇴직연금", f"{calc['pension_ret_krw']:,.0f}원")
+    pm4.metric("퇴직연금(IRP·DC)", f"{calc['pension_ret_krw']:,.0f}원")
 
     st.divider()
-    st.markdown("#### 1️⃣ 연금 계좌·항목 추가")
-    with st.form("add_pension_form", clear_on_submit=True):
-        pc1, pc2, pc3 = st.columns(3)
-        p_owner = pc1.selectbox("명의", OWNERS, key="add_p_owner")
-        p_cat = pc2.selectbox("연금 유형", PENSION_CATEGORIES, key="add_p_cat")
-        p_name = pc3.text_input("기관 / 상품명", placeholder="예: 국민연금, 연금저축펀드, IRP", key="add_p_name")
+    mode = st.radio(
+        "추가할 연금 기록 방식 선택",
+        ["📈 종목별 기록 (IRP · 퇴직연금 · 연금저축 · TDF)", "🏛️ 총액 기록 (공적연금 · 국민연금 · 공모펀드)"],
+        horizontal=True,
+    )
 
-        pc4, pc5, pc6 = st.columns(3)
-        p_val = pc4.number_input("현재 평가액 / 적립액 (원)", min_value=0, value=0, step=100000, key="add_p_val")
-        p_monthly = pc5.number_input("월 납입액 (원, 선택)", min_value=0, value=0, step=10000, key="add_p_monthly")
-        p_note = pc6.text_input("메모 (선택)", placeholder="예: 세액공제용, 예상수령 65세", key="add_p_note")
+    if mode.startswith("📈"):
+        with st.form("add_pension_stock_form", clear_on_submit=True):
+            c1, c2, c3 = st.columns(3)
+            p_owner = c1.radio("명의", OWNERS, horizontal=True, key="ps_owner")
+            p_cat = c2.selectbox("연금 유형", ["퇴직연금", "개인연금"], key="ps_cat")
+            p_broker = c3.selectbox("증권사 / 금융기관", KR_BROKERS, key="ps_broker")
 
-        if st.form_submit_button("➕ 연금 항목 추가", type="primary", use_container_width=True):
-            if not p_name.strip():
-                st.warning("기관 / 상품명을 입력해 주세요.")
-            else:
-                pensions.append({
-                    "owner": p_owner,
-                    "category": p_cat,
-                    "name": p_name.strip(),
-                    "value_krw": int(p_val),
-                    "monthly_krw": int(p_monthly),
-                    "note": p_note.strip(),
-                })
-                st.success(f"연금 추가 완료 ({persist_portfolio_state(data)})")
-                st.rerun()
+            c4, c5, c6 = st.columns([1.6, 1.0, 1.0])
+            raw_tk = c4.text_input(
+                "종목 / ETF / TDF 입력",
+                placeholder="예: TIGER 미국S&P500, KODEX TDF2050액티브, 360750, SPY",
+                key="ps_tk",
+            )
+            p_shares = c5.number_input("보유 수량(주/좌)", min_value=0.0001, value=1.0, step=1.0, key="ps_sh")
+            p_avg = c6.number_input("평단가 (선택, 0=미입력)", min_value=0.0, value=0.0, step=0.01, key="ps_avg")
+
+            if st.form_submit_button("➕ 연금 계좌에 종목 추가", type="primary", use_container_width=True):
+                raw = raw_tk.strip()
+                if not raw:
+                    st.error("종목명 또는 티커를 입력해 주세요.")
+                else:
+                    is_kr = bool(re.search(r"[가-힣]", raw)) or (raw.isdigit() and len(raw) == 6) or raw.upper().endswith((".KS", ".KQ"))
+                    if is_kr:
+                        tk, nm = resolve_kr_ticker(raw, "KS")
+                        mkt, curr = "KR", "KRW"
+                    else:
+                        tk, nm = raw.upper(), raw.upper()
+                        mkt, curr = "US", "USD"
+
+                    price, src = fetch_stock_price(tk, 0.0)
+                    if price <= 0:
+                        st.warning(f"'{tk}' 자동 시세 조회가 되지 않아(공모펀드형 TDF 등) 0원으로 등록되었습니다. 아래 수정란에서 기준가를 입력해 주세요.")
+
+                    pensions.append({
+                        "is_holding": True,
+                        "owner": p_owner,
+                        "category": p_cat,
+                        "broker": p_broker,
+                        "ticker": tk,
+                        "name": nm,
+                        "market": mkt,
+                        "currency": curr,
+                        "shares": float(p_shares),
+                        "price": float(price),
+                        "avg_price": float(p_avg),
+                    })
+                    st.success(f"추가 완료: [{p_broker} {p_cat}] {nm} ({tk}) {p_shares:g}주 ({persist_portfolio_state(data)})")
+                    st.rerun()
+    else:
+        with st.form("add_pension_manual_form", clear_on_submit=True):
+            pc1, pc2, pc3 = st.columns(3)
+            p_owner = pc1.selectbox("명의", OWNERS, key="pm_owner")
+            p_cat = pc2.selectbox("연금 유형", PENSION_CATEGORIES, key="pm_cat")
+            p_name = pc3.text_input("기관 / 상품명", placeholder="예: 국민연금 예상적립금, 미래에셋 전략배분 TDF", key="pm_name")
+
+            pc4, pc5, pc6 = st.columns(3)
+            p_val = pc4.number_input("현재 평가액 / 적립액 (원)", min_value=0, value=0, step=100000, key="pm_val")
+            p_monthly = pc5.number_input("월 납입액 (원, 선택)", min_value=0, value=0, step=10000, key="pm_mon")
+            p_note = pc6.text_input("메모 (선택)", placeholder="예: 예상수령 65세", key="pm_note")
+
+            if st.form_submit_button("➕ 연금 항목 추가", type="primary", use_container_width=True):
+                if not p_name.strip():
+                    st.warning("기관 / 상품명을 입력해 주세요.")
+                else:
+                    pensions.append({
+                        "is_holding": False,
+                        "owner": p_owner,
+                        "category": p_cat,
+                        "name": p_name.strip(),
+                        "value_krw": int(p_val),
+                        "monthly_krw": int(p_monthly),
+                        "note": p_note.strip(),
+                    })
+                    st.success(f"연금 추가 완료 ({persist_portfolio_state(data)})")
+                    st.rerun()
 
     st.divider()
     st.markdown(f"#### 2️⃣ 등록된 연금 목록 & 수정·삭제 ({len(pensions)}개)")
     if not pensions:
-        st.caption("아직 등록된 연금 항목이 없습니다. 위에서 공적연금·개인연금·퇴직연금을 추가해 보세요.")
+        st.caption("아직 등록된 연금 항목이 없습니다.")
     else:
         for pidx, p in enumerate(pensions):
-            p_title = f"**[{p.get('owner', '본인')} | {p.get('category', '개인연금')}]** {p.get('name', '')} — **{float(p.get('value_krw', 0) or 0):,.0f}원**"
-            with st.expander(p_title, expanded=False):
+            is_h = bool(p.get("is_holding") or p.get("ticker"))
+            if is_h:
+                ev_krw = round(float(p.get("shares", 0)) * float(p.get("price", 0)) * (fx_rate if str(p.get("currency", "KRW")).upper() == "USD" else 1.0))
+                title = f"**[{p.get('owner','본인')} | {p.get('broker','')} {p.get('category','')}]** {p.get('name','')} ({p.get('ticker','')}) — **{float(p.get('shares',0)):g}주** | 평가 **{ev_krw:,}원**"
+            else:
+                title = f"**[{p.get('owner','본인')} | {p.get('category','')}]** {p.get('name','')} — **{int(p.get('value_krw',0) or 0):,}원**"
+
+            with st.expander(title, expanded=False):
                 with st.form(f"edit_pension_{pidx}"):
-                    ec1, ec2, ec3 = st.columns(3)
-                    e_owner = ec1.selectbox(
-                        "명의", OWNERS,
-                        index=OWNERS.index(p.get("owner", "본인")) if p.get("owner") in OWNERS else 0,
-                        key=f"ep_owner_{pidx}",
-                    )
-                    e_cat = ec2.selectbox(
-                        "연금 유형", PENSION_CATEGORIES,
-                        index=PENSION_CATEGORIES.index(p.get("category", "개인연금")) if p.get("category") in PENSION_CATEGORIES else 1,
-                        key=f"ep_cat_{pidx}",
-                    )
-                    e_name = ec3.text_input("기관 / 상품명", value=str(p.get("name", "")), key=f"ep_name_{pidx}")
+                    if is_h:
+                        ec1, ec2, ec3 = st.columns(3)
+                        e_name = ec1.text_input("종목명", value=str(p.get("name", "")), key=f"ep_nm_{pidx}")
+                        e_tk = ec2.text_input("티커", value=str(p.get("ticker", "")), key=f"ep_tk_{pidx}")
+                        e_sh = ec3.number_input("보유 수량", min_value=0.0, value=float(p.get("shares", 0)), step=1.0, key=f"ep_sh_{pidx}")
 
-                    ec4, ec5, ec6 = st.columns(3)
-                    e_val = ec4.number_input("현재 평가액 (원)", min_value=0, value=int(p.get("value_krw", 0) or 0), step=100000, key=f"ep_val_{pidx}")
-                    e_mon = ec5.number_input("월 납입액 (원)", min_value=0, value=int(p.get("monthly_krw", 0) or 0), step=10000, key=f"ep_mon_{pidx}")
-                    e_note = ec6.text_input("메모", value=str(p.get("note", "")), key=f"ep_note_{pidx}")
+                        ec4, ec5 = st.columns(2)
+                        e_pr = ec4.number_input(f"현재 단가 ({p.get('currency','KRW')})", min_value=0.0, value=float(p.get("price", 0)), step=0.01, key=f"ep_pr_{pidx}")
+                        e_av = ec5.number_input("평단가", min_value=0.0, value=float(p.get("avg_price", 0) or 0), step=0.01, key=f"ep_av_{pidx}")
 
-                    bc1, bc2 = st.columns(2)
-                    p_save = bc1.form_submit_button("💾 연금 수정 저장", use_container_width=True, type="primary")
-                    p_del = bc2.form_submit_button("🗑️ 연금 삭제", use_container_width=True)
+                        bc1, bc2, bc3 = st.columns(3)
+                        p_save = bc1.form_submit_button("💾 수정 저장", use_container_width=True, type="primary")
+                        p_live = bc2.form_submit_button("🔄 시세 반영 저장", use_container_width=True)
+                        p_del = bc3.form_submit_button("🗑️ 삭제", use_container_width=True)
 
-                    if p_save:
-                        p.update({
-                            "owner": e_owner,
-                            "category": e_cat,
-                            "name": e_name.strip() or p.get("name", ""),
-                            "value_krw": int(e_val),
-                            "monthly_krw": int(e_mon),
-                            "note": e_note.strip(),
-                        })
-                        st.success(f"연금 수정 완료 ({persist_portfolio_state(data)})")
-                        st.rerun()
+                        if p_save or p_live:
+                            ftk = e_tk.strip().upper() or p.get("ticker", "")
+                            is_kr_tk = ftk.endswith((".KS", ".KQ"))
+                            fp = fetch_stock_price(ftk, e_pr)[0] if p_live else e_pr
+                            p.update({
+                                "name": e_name.strip() or p.get("name", ""),
+                                "ticker": ftk,
+                                "market": "KR" if is_kr_tk else "US",
+                                "currency": "KRW" if is_kr_tk else "USD",
+                                "shares": e_sh,
+                                "price": fp,
+                                "avg_price": e_av,
+                            })
+                            st.success(persist_portfolio_state(data))
+                            st.rerun()
+                    else:
+                        ec1, ec2, ec3 = st.columns(3)
+                        e_name = ec1.text_input("기관 / 상품명", value=str(p.get("name", "")), key=f"ep_mn_{pidx}")
+                        e_val = ec2.number_input("평가액 (원)", min_value=0, value=int(p.get("value_krw", 0) or 0), step=100000, key=f"ep_mv_{pidx}")
+                        e_mon = ec3.number_input("월 납입액 (원)", min_value=0, value=int(p.get("monthly_krw", 0) or 0), step=10000, key=f"ep_mm_{pidx}")
+
+                        bc1, bc2 = st.columns(2)
+                        p_save = bc1.form_submit_button("💾 수정 저장", use_container_width=True, type="primary")
+                        p_del = bc2.form_submit_button("🗑️ 삭제", use_container_width=True)
+
+                        if p_save:
+                            p.update({"name": e_name.strip() or p.get("name", ""), "value_krw": int(e_val), "monthly_krw": int(e_mon)})
+                            st.success(persist_portfolio_state(data))
+                            st.rerun()
 
                     if p_del:
                         data["pensions"] = [x for x in data["pensions"] if x is not p]
