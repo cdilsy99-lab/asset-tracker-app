@@ -86,7 +86,8 @@ DEFAULT_PORTFOLIO = {
 }
 
 KR_STOCK_PRESETS = {
-    "KODEX 200": ("069500.KS", "KODEX 200"), "069500": ("069500.KS", "KODEX 200"),
+    "KODEX 200": ("069500.KS", "KODEX 200"), "KODEX200": ("069500.KS", "KODEX 200"), "069500": ("069500.KS", "KODEX 200"),
+    "PLUS 고배당주": ("161510.KS", "PLUS 고배당주"), "PLUS고배당주": ("161510.KS", "PLUS 고배당주"), "161510": ("161510.KS", "PLUS 고배당주"),
     "SK하이닉스": ("000660.KS", "SK하이닉스"), "SK하이닉스우": ("000665.KS", "SK하이닉스우"), "000660": ("000660.KS", "SK하이닉스"),
     "삼성전자": ("005930.KS", "삼성전자"), "005930": ("005930.KS", "삼성전자"), "삼성전자우": ("005935.KS", "삼성전자우"), "005935": ("005935.KS", "삼성전자우"),
     "한화엔진": ("082740.KS", "한화엔진"), "082740": ("082740.KS", "한화엔진"), "유안타증권": ("003470.KS", "유안타증권"), "003470": ("003470.KS", "유안타증권"),
@@ -177,19 +178,68 @@ def format_eok_krw(val_krw: int) -> str:
     return f"{val:,}원 (약 {val / 1e8:.2f}억 원)" if val >= 1e8 else f"{val:,}원"
 
 
-def resolve_kr_ticker(user_input: str, default_suffix: str = "KS") -> tuple:
-    raw = user_input.strip()
+@st.cache_data(ttl=3600, show_spinner=False)
+def search_ticker_auto(query: str) -> tuple:
+    """종목명(한글/영문, 띄어쓰기 무관)을 넣으면 (티커, 정식종목명, 시장, 통화)를 자동 반환"""
+    raw = (query or "").strip()
     if not raw:
-        return "", ""
-    upper = raw.upper()
-    for key, val in KR_STOCK_PRESETS.items():
-        if key.upper() == upper:
-            return val
-    if upper.endswith((".KS", ".KQ")):
-        return upper, raw
+        return "", "", "US", "USD"
+
+    norm = re.sub(r"\s+", "", raw).upper()
+
+    # 1) 프리셋 매칭 (띄어쓰기 무시)
+    for k, (tk, nm) in KR_STOCK_PRESETS.items():
+        if re.sub(r"\s+", "", k).upper() == norm:
+            return tk, nm, "KR", "KRW"
+
+    # 2) 이미 6자리 숫자 코드이거나 .KS/.KQ 티커인 경우
+    if raw.upper().endswith((".KS", ".KQ")):
+        return raw.upper(), raw, "KR", "KRW"
     if raw.isdigit() and len(raw) == 6:
-        return f"{raw}.{'KQ' if default_suffix == 'KQ' else 'KS'}", raw
-    return upper, raw
+        return f"{raw}.KS", raw, "KR", "KRW"
+
+    headers = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
+
+    # 3) 한글이 포함되거나 국내 ETF 키워드면 네이버 금융 자동완성 API로 실시간 코드 검색
+    is_kr_hint = bool(re.search(r"[가-힣]", raw)) or any(
+        raw.upper().startswith(p) for p in ("KODEX", "TIGER", "PLUS", "ACE", "SOL", "RISE", "HANARO", "TIMEFOLIO", "KBSTAR", "ARIRANG")
+    )
+    if is_kr_hint:
+        try:
+            url = f"https://ac.stock.naver.com/ac?q={quote(raw)}&target=stock"
+            with urlopen(Request(url, headers=headers), timeout=4) as resp:
+                items = json.loads(resp.read().decode("utf-8")).get("items", [])
+                for it in items:
+                    code = str(it.get("code", "")).strip()
+                    name = str(it.get("name", raw)).strip()
+                    if len(code) == 6 and code.isdigit():
+                        type_code = str(it.get("typeCode", "")).upper()
+                        suffix = "KQ" if "KOSDAQ" in type_code else "KS"
+                        return f"{code}.{suffix}", name, "KR", "KRW"
+        except Exception:
+            pass
+
+    # 4) 미국 주식/ETF 또는 네이버 실패 시 Yahoo Finance 검색 API
+    try:
+        url = f"https://query1.finance.yahoo.com/v1/finance/search?q={quote(raw)}&quotesCount=3"
+        with urlopen(Request(url, headers=headers), timeout=4) as resp:
+            quotes = json.loads(resp.read().decode("utf-8")).get("quotes", [])
+            if quotes:
+                q0 = quotes[0]
+                sym = str(q0.get("symbol", raw.upper())).strip().upper()
+                nm = str(q0.get("shortname") or q0.get("longname") or sym).strip()
+                is_kr_sym = sym.endswith((".KS", ".KQ"))
+                return sym, nm, ("KR" if is_kr_sym else "US"), ("KRW" if is_kr_sym else "USD")
+    except Exception:
+        pass
+
+    # 5) 모두 실패 시 입력값 그대로 반환
+    return (raw, raw, "KR", "KRW") if is_kr_hint else (raw.upper(), raw.upper(), "US", "USD")
+
+
+def resolve_kr_ticker(user_input: str, default_suffix: str = "KS") -> tuple:
+    tk, nm, _, _ = search_ticker_auto(user_input)
+    return tk, nm
 
 
 # ================= GitHub / 로컬 상태 저장 =================
@@ -1103,7 +1153,7 @@ with tab_manage:
     st.markdown(f"#### 2️⃣ 이 계좌에 보유 종목 추가하기 ({sel_broker} · {sel_acc_type})")
     with st.form("add_stock_clean_form", clear_on_submit=True):
         a1, a2, a3 = st.columns([1.5, 1.0, 1.0])
-        raw_input = a1.text_input("종목 선택/입력 (예: SCHD, AAPL, 삼성전자, 005930)", placeholder="영문 티커 또는 한글 종목명")
+        raw_input = a1.text_input("종목 선택/입력 (예: SCHD, AAPL, 삼성전자, KODEX200)", placeholder="종목명만 넣으면 티커 자동 검색")
         add_shares = a2.number_input("보유 주식 수", min_value=0.0001, value=1.0, step=1.0)
         add_avg = a3.number_input("평단가 (선택, 0=미입력)", min_value=0.0, value=0.0, step=0.01)
 
@@ -1112,14 +1162,7 @@ with tab_manage:
             if not raw:
                 st.error("종목코드 또는 종목명을 입력해 주세요.")
             else:
-                is_kr = bool(re.search(r"[가-힣]", raw)) or (raw.isdigit() and len(raw) == 6) or raw.upper().endswith((".KS", ".KQ"))
-                if is_kr:
-                    tk, nm = resolve_kr_ticker(raw, "KS")
-                    mkt, curr = "KR", "KRW"
-                else:
-                    tk, nm = raw.upper(), raw.upper()
-                    mkt, curr = "US", "USD"
-
+                tk, nm, mkt, curr = search_ticker_auto(raw)
                 price, src = fetch_stock_price(tk, 0.0)
                 if price <= 0:
                     st.warning(f"'{tk}' 실시간 단가 조회에 실패하여 0원으로 등록되었습니다. 아래 수정란에서 단가를 입력하거나 티커를 확인해 주세요.")
@@ -1190,7 +1233,7 @@ with tab_manage:
 # ================= 고도화된 연금 관리 탭 (증권 계좌형 + 공적연금) =================
 with tab_pension:
     st.subheader("🏦 연금 자산 관리 (개인연금 · IRP · 퇴직연금 · 공적연금)")
-    st.caption("IRP·퇴직연금·개인연금은 **증권 계좌처럼 증권사·종목(ETF·TDF)·수량**으로 기록하며, 상단 갱신 버튼 클릭 시 시세가 자동 업데이트됩니다.")
+    st.caption("종목명만 입력해도 티커(`.KS`/`.KQ`)를 자동으로 검색해 연결하며, 상단 갱신 버튼 클릭 시 시세가 자동 업데이트됩니다.")
 
     pensions = data.setdefault("pensions", [])
 
@@ -1217,7 +1260,7 @@ with tab_pension:
             c4, c5, c6 = st.columns([1.6, 1.0, 1.0])
             raw_tk = c4.text_input(
                 "종목 / ETF / TDF 입력",
-                placeholder="예: TIGER 미국S&P500, KODEX TDF2050액티브, 360750, SPY",
+                placeholder="예: KODEX200, PLUS 고배당주, TIGER 미국S&P500, KODEX TDF2050액티브",
                 key="ps_tk",
             )
             p_shares = c5.number_input("보유 수량(주/좌)", min_value=0.0001, value=1.0, step=1.0, key="ps_sh")
@@ -1228,14 +1271,7 @@ with tab_pension:
                 if not raw:
                     st.error("종목명 또는 티커를 입력해 주세요.")
                 else:
-                    is_kr = bool(re.search(r"[가-힣]", raw)) or (raw.isdigit() and len(raw) == 6) or raw.upper().endswith((".KS", ".KQ"))
-                    if is_kr:
-                        tk, nm = resolve_kr_ticker(raw, "KS")
-                        mkt, curr = "KR", "KRW"
-                    else:
-                        tk, nm = raw.upper(), raw.upper()
-                        mkt, curr = "US", "USD"
-
+                    tk, nm, mkt, curr = search_ticker_auto(raw)
                     price, src = fetch_stock_price(tk, 0.0)
                     if price <= 0:
                         st.warning(f"'{tk}' 자동 시세 조회가 되지 않아(공모펀드형 TDF 등) 0원으로 등록되었습니다. 아래 수정란에서 기준가를 입력해 주세요.")
