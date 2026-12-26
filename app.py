@@ -1103,12 +1103,13 @@ with tab_div:
             if not ti:
                 continue
             hist = classify_dividend_events(ti.get("history", []))
-            up_ex, up_pay = str(ti.get("upcoming_ex_date") or ""), str(ti.get("upcoming_pay_date") or "")
+up_ex, up_pay = str(ti.get("upcoming_ex_date") or "")[:10], str(ti.get("upcoming_pay_date") or "")[:10]
             rev = ([e for e in hist if e["ex_div_date"] <= t_str] or hist)[-1] if hist else None
             l_ex, l_dps = (rev["ex_div_date"], float(rev["dps"])) if rev else ("-", float(ti.get("last_received_dps") or 0))
             l_pay = (ti.get("last_received_pay_date") or (rev.get("pay_date") if rev else "-"))
             if l_pay == "-" or l_pay > t_str:
                 l_pay = estimate_payment_date_from_ex(l_ex, info["curr"] == "KRW")
+
             tgt_ex = up_ex if len(up_ex) >= 10 else (l_ex if len(l_ex) >= 10 else "")
             d_lbl, sg, sd = "공시 대기", 2, 9999
             if tgt_ex:
@@ -1117,8 +1118,31 @@ with tab_div:
                     d_lbl, sg, sd = ("🔥 D-Day", 0, 0) if diff == 0 else ((f"⏳ D-{diff}", 0, diff) if diff > 0 else (f"경과 (D+{abs(diff)})", 1, abs(diff)))
                 except Exception:
                     pass
+
+            # ✅ 지급일 / 배당락일 이후 지급 예상일 구분 표시
+            display_ex = up_ex if (len(up_ex) >= 10 and up_ex >= t_str) else l_ex
+            if len(up_pay) >= 10 and up_pay >= t_str:
+                display_pay = f"{up_pay} (확정예정)"
+            elif len(up_ex) >= 10 and up_ex >= t_str:
+                est_p = estimate_payment_date_from_ex(up_ex, info["curr"] == "KRW")
+                display_pay = f"{est_p} (예상)" if est_p != "-" else l_pay
+            else:
+                display_pay = l_pay
+
             est_n = round(l_dps * info["nw"] * (fx_rate if info["curr"] == "USD" else 1.0))
-            uni.append({"_sg": sg, "_sd": sd, "_ev": info["ev"], "일정 상태": d_lbl, "종목명": f"{info['name']} ({tk})", "비중": f"{info['ev']/(calc['stock_total_krw'] or 1)*100:.1f}%", "구분": ("⭐ 특별" if (rev and rev.get("div_type")=="특별") else "정기"), "배당락일": up_ex if up_ex >= t_str else l_ex, "지급일": up_pay if up_pay >= t_str else l_pay, "1주당 배당": format_dps_value(l_dps, info["curr"]), "예상 세후": f"{est_n:,}원" if est_n > 0 else "-"})
+            uni.append({
+                "_sg": sg,
+                "_sd": sd,
+                "_ev": info["ev"],
+                "일정 상태": d_lbl,
+                "종목명": f"{info['name']} ({tk})",
+                "비중": f"{info['ev']/(calc['stock_total_krw'] or 1)*100:.1f}%",
+                "구분": ("⭐ 특별" if (rev and rev.get("div_type") == "특별") else "정기"),
+                "배당락일": display_ex,
+                "지급일 / 지급예상일": display_pay,
+                "1주당 배당": format_dps_value(l_dps, info["curr"]),
+                "예상 세후": f"{est_n:,}원" if est_n > 0 else "-",
+            })
         if uni:
             uni.sort(key=lambda x: (x["_sg"], x["_sd"], -x["_ev"]))
             st.markdown("#### 1) 전 종목 배당락일 D-Day & 1회 예상 세후 배당금")
