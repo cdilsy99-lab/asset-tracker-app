@@ -1103,7 +1103,7 @@ with tab_div:
             if not ti:
                 continue
             hist = classify_dividend_events(ti.get("history", []))
-up_ex, up_pay = str(ti.get("upcoming_ex_date") or "")[:10], str(ti.get("upcoming_pay_date") or "")[:10]
+            up_ex, up_pay = str(ti.get("upcoming_ex_date") or "")[:10], str(ti.get("upcoming_pay_date") or "")[:10]
             rev = ([e for e in hist if e["ex_div_date"] <= t_str] or hist)[-1] if hist else None
             l_ex, l_dps = (rev["ex_div_date"], float(rev["dps"])) if rev else ("-", float(ti.get("last_received_dps") or 0))
             l_pay = (ti.get("last_received_pay_date") or (rev.get("pay_date") if rev else "-"))
