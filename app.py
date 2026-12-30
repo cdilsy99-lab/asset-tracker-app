@@ -160,19 +160,21 @@ def sanitize_portfolio(data: dict) -> dict:
 
 # ================= 월별 자산 추이(스냅샷) 관리 =================
 def update_monthly_snapshot(data: dict, calc: dict, fx_rate: float) -> bool:
-    """현재 달만 최신 자산으로 갱신하고, 지난 달은 말일 기준으로 자동 고정"""
+    """2026-12부터 시작. 지난 달은 말일 기준으로 자동 고정하고, 현재 달만 하루하루 최신 값으로 갱신"""
     hist = data.setdefault("monthly_history", {})
-    now_ym = datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m")
-    today_str = datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m-%d %H:%M")
+    now_kst = datetime.now(timezone(timedelta(hours=9)))
+    now_ym = now_kst.strftime("%Y-%m")
+    today_str = now_kst.strftime("%Y-%m-%d %H:%M")
 
-    # 1) 지난 달 데이터는 locked=True로 자동 확정 (이미 있으면 건드리지 않음)
     changed = False
+
+    # 1) 지난 달 데이터는 locked=True로 자동 고정 (다시 건드리지 않음)
     for ym, rec in hist.items():
         if ym < now_ym and not rec.get("locked", False):
             rec["locked"] = True
             changed = True
 
-    # 2) 현재 달은 항상 최신 값으로 업데이트
+    # 2) 현재 달(예: 2026-12, 해가 바뀌면 2027-01)은 항상 최신 값으로 업데이트
     new_rec = {
         "total_krw": int(calc["total_asset_krw"]),
         "stock_krw": int(calc["stock_total_krw"]),
@@ -186,134 +188,107 @@ def update_monthly_snapshot(data: dict, calc: dict, fx_rate: float) -> bool:
     if hist.get(now_ym) != new_rec:
         hist[now_ym] = new_rec
         changed = True
+
     return changed
 
 
 def render_monthly_history_tab(data: dict, calc: dict, fx_rate: float) -> None:
-    st.subheader("📅 월별 자산 변화 추이 (말일 확정 · 당월 실시간)")
-    st.caption("지난 달은 **말일 기준 금액으로 고정**되며, **이번 달**만 트래킹(시세 갱신)할 때마다 매일 자동으로 변합니다.")
+    st.subheader("📅 월별 자산 변화 추이 (12월부터 자동 기록)")
+    st.caption("지난 달은 **말일 기준으로 자동 고정**되며, **이번 달**만 갱신할 때마다 하루하루 변합니다. 해가 바뀌면 12월은 고정되고 1월부터 새로 기록됩니다.")
 
     hist = data.setdefault("monthly_history", {})
     now_ym = datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m")
 
-    # 현재 달 수동 스냅샷 즉시 저장 버튼
-    col_b1, col_b2 = st.columns([2, 1])
-    if col_b1.button("📌 현재 자산으로 이번 달 스냅샷 저장/갱신", type="primary", use_container_width=True):
+    # 12월(또는 현재 달) 기록이 아직 없으면 화면에 바로 현재 기준으로 초기화
+    if now_ym not in hist:
+        update_monthly_snapshot(data, calc, fx_rate)
+
+    if st.button(f"📌 {now_ym} 자산 스냅샷 지금 갱신·저장", type="primary", use_container_width=True):
         update_monthly_snapshot(data, calc, fx_rate)
         msg = persist_portfolio_state(data)
-        st.success(f"{now_ym} 스냅샷 갱신 완료 ({msg})")
+        st.success(f"{now_ym} 스냅샷 저장 완료 ({msg})")
         st.rerun()
 
-    if not hist:
-        st.info("아직 저장된 월별 기록이 없습니다. 위 버튼을 누르거나 아래에서 과거 월 데이터를 입력해 보세요.")
+    yms = sorted(hist.keys())
+    cur_rec = hist.get(now_ym, {})
+    cur_total = int(cur_rec.get("total_krw", calc["total_asset_krw"]))
+
+    # 전월 대비 증감 계산
+    prev_yms = [m for m in yms if m < now_ym]
+    if prev_yms:
+        prev_ym = prev_yms[-1]
+        prev_total = int(hist[prev_ym].get("total_krw", 0))
+        diff = cur_total - prev_total
+        diff_pct = (diff / prev_total * 100) if prev_total > 0 else 0.0
+        delta_txt = f"{diff/1e4:+,.0f}만 원 ({diff_pct:+.2f}%) vs {prev_ym}"
     else:
-        yms = sorted(hist.keys())
-        cur_rec = hist.get(now_ym, {})
-        cur_total = int(cur_rec.get("total_krw", calc["total_asset_krw"]))
+        delta_txt = "첫 기록 월 (다음 달부터 증감 비교)"
 
-        # 전월 대비 증감 계산
-        prev_yms = [m for m in yms if m < now_ym]
-        if prev_yms:
-            prev_ym = prev_yms[-1]
-            prev_total = int(hist[prev_ym].get("total_krw", 0))
-            diff = cur_total - prev_total
-            diff_pct = (diff / prev_total * 100) if prev_total > 0 else 0.0
-            delta_txt = f"{diff/1e4:+,.0f}만 원 ({diff_pct:+.2f}%) vs {prev_ym}"
-        else:
-            delta_txt = "전월 기록 없음"
+    k1, k2, k3 = st.columns(3)
+    k1.metric(f"이번 달 ({now_ym}) 진행 중 자산", f"{cur_total/1e8:.2f}억 원", delta_txt)
+    k2.metric("기록된 총 개월 수", f"{len(yms)}개월", f"시작: {yms[0]}")
+    k3.metric("말일 확정 완료", f"{sum(1 for m in yms if m < now_ym)}개월", "자동 잠금 보호됨")
 
-        k1, k2, k3 = st.columns(3)
-        k1.metric(f"이번 달 ({now_ym}) 진행 중 자산", f"{cur_total/1e8:.2f}억 원", delta_txt)
-        k2.metric("기록된 총 개월 수", f"{len(yms)}개월", f"시작: {yms[0]}")
-        k3.metric("말일 확정 완료", f"{sum(1 for m in yms if m < now_ym)}개월", "자동 잠금 보호됨")
+    # 그래프용 데이터 (억 원 단위)
+    tot_eok = [round(int(hist[m].get("total_krw", 0)) / 1e8, 2) for m in yms]
+    re_eok = [round(int(hist[m].get("re_krw", 0)) / 1e8, 2) for m in yms]
+    st_eok = [round(int(hist[m].get("stock_krw", 0)) / 1e8, 2) for m in yms]
+    pn_eok = [round(int(hist[m].get("pension_krw", 0)) / 1e8, 2) for m in yms]
+    cs_eok = [round(int(hist[m].get("cash_krw", 0)) / 1e8, 2) for m in yms]
 
-        # 그래프용 데이터 (억 원 단위)
-        tot_eok = [round(int(hist[m].get("total_krw", 0)) / 1e8, 2) for m in yms]
-        re_eok = [round(int(hist[m].get("re_krw", 0)) / 1e8, 2) for m in yms]
-        st_eok = [round(int(hist[m].get("stock_krw", 0)) / 1e8, 2) for m in yms]
-        pn_eok = [round(int(hist[m].get("pension_krw", 0)) / 1e8, 2) for m in yms]
-        cs_eok = [round(int(hist[m].get("cash_krw", 0)) / 1e8, 2) for m in yms]
+    st.markdown("#### 1) 월별 총자산 변화 추이")
+    fig_tot = go.Figure()
+    bar_colors = ["#0ea5e9" if m == now_ym else "#64748b" for m in yms]
+    fig_tot.add_trace(go.Bar(
+        x=yms, y=tot_eok, name="총자산 (억 원)",
+        marker_color=bar_colors,
+        text=[f"{v:.2f}억" for v in tot_eok], textposition="outside",
+    ))
+    fig_tot.add_trace(go.Scatter(
+        x=yms, y=tot_eok, mode="lines+markers", name="추세선",
+        line=dict(color="#1d4ed8", width=3),
+    ))
+    fig_tot.update_layout(
+        height=320, barmode="group",
+        yaxis=dict(title="총자산 (억 원)", range=[0, max(tot_eok + [1]) * 1.18]),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+        margin=dict(t=35, b=20, l=20, r=20),
+    )
+    show_chart(fig_tot)
 
-        st.markdown("#### 1) 월별 총자산 변화 추이")
-        fig_tot = go.Figure()
-        bar_colors = ["#0ea5e9" if m == now_ym else "#64748b" for m in yms]
-        fig_tot.add_trace(go.Bar(
-            x=yms, y=tot_eok, name="총자산 (억 원)",
-            marker_color=bar_colors,
-            text=[f"{v:.2f}억" for v in tot_eok], textposition="outside",
-        ))
-        fig_tot.add_trace(go.Scatter(
-            x=yms, y=tot_eok, mode="lines+markers", name="추세선",
-            line=dict(color="#1d4ed8", width=3),
-        ))
-        fig_tot.update_layout(
-            height=320, barmode="group",
-            yaxis=dict(title="총자산 (억 원)", range=[0, max(tot_eok + [1]) * 1.18]),
-            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
-            margin=dict(t=35, b=20, l=20, r=20),
-        )
-        show_chart(fig_tot)
+    st.markdown("#### 2) 월별 자산 구성 비중 (부동산 · 증권 · 연금 · CMA)")
+    fig_stk = go.Figure()
+    fig_stk.add_trace(go.Bar(x=yms, y=re_eok, name="부동산", marker_color="#2563eb"))
+    fig_stk.add_trace(go.Bar(x=yms, y=st_eok, name="증권(주식)", marker_color="#16a34a"))
+    fig_stk.add_trace(go.Bar(x=yms, y=pn_eok, name="연금", marker_color="#0d9488"))
+    fig_stk.add_trace(go.Bar(x=yms, y=cs_eok, name="현금(CMA)", marker_color="#f59e0b"))
+    fig_stk.update_layout(
+        barmode="stack", height=300,
+        yaxis=dict(title="금액 (억 원)"),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+        margin=dict(t=30, b=20, l=20, r=20),
+    )
+    show_chart(fig_stk)
 
-        st.markdown("#### 2) 월별 자산 구성 비중 (부동산 · 증권 · 연금 · CMA)")
-        fig_stk = go.Figure()
-        fig_stk.add_trace(go.Bar(x=yms, y=re_eok, name="부동산", marker_color="#2563eb"))
-        fig_stk.add_trace(go.Bar(x=yms, y=st_eok, name="증권(주식)", marker_color="#16a34a"))
-        fig_stk.add_trace(go.Bar(x=yms, y=pn_eok, name="연금", marker_color="#0d9488"))
-        fig_stk.add_trace(go.Bar(x=yms, y=cs_eok, name="현금(CMA)", marker_color="#f59e0b"))
-        fig_stk.update_layout(
-            barmode="stack", height=300,
-            yaxis=dict(title="금액 (억 원)"),
-            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
-            margin=dict(t=30, b=20, l=20, r=20),
-        )
-        show_chart(fig_stk)
-
-        # 월별 상세 표
-        st.markdown("#### 3) 월별 스냅샷 상세 내역")
-        rows = []
-        for m in reversed(yms):
-            r = hist[m]
-            val = int(r.get("total_krw", 0))
-            is_cur = (m == now_ym)
-            status = "🔄 진행 중 (당월)" if is_cur else "🔒 말일 확정"
-            rows.append({
-                "연월": m,
-                "상태": status,
-                "총자산": f"{val/1e8:.2f}억 원",
-                "증권(주식)": f"{int(r.get('stock_krw', 0))/1e8:.2f}억",
-                "연금": f"{int(r.get('pension_krw', 0))/1e8:.2f}억",
-                "부동산": f"{int(r.get('re_krw', 0))/1e8:.2f}억",
-                "현금(CMA)": f"{int(r.get('cash_krw', 0))/1e4:,.0f}만",
-                "최종 갱신": r.get("updated_at", "-"),
-            })
-        st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
-
-    # 과거 월 수동 추가/수정 기능
-    with st.expander("✏️ 과거 월 데이터 수동 입력 / 수정 (초기 그래프 채우기)", expanded=False):
-        with st.form("manual_month_form"):
-            mc1, mc2 = st.columns(2)
-            m_ym = mc1.text_input("연월 (YYYY-MM)", value="2026-11")
-            m_tot = mc2.number_input("총자산 (원)", min_value=0, value=int(calc["total_asset_krw"]), step=1000000)
-            mc3, mc4, mc5, mc6 = st.columns(4)
-            m_re = mc3.number_input("부동산 (원)", min_value=0, value=int(calc["re_total_krw"]), step=1000000)
-            m_st = mc4.number_input("증권 (원)", min_value=0, value=int(calc["stock_total_krw"]), step=1000000)
-            m_pn = mc5.number_input("연금 (원)", min_value=0, value=int(calc["pension_total_krw"]), step=1000000)
-            m_cs = mc6.number_input("현금/CMA (원)", min_value=0, value=int(calc["cash_total_krw"]), step=100000)
-            if st.form_submit_button("💾 해당 월 기록 저장", use_container_width=True):
-                ym_k = m_ym.strip()
-                if re.match(r"^\d{4}-\d{2}$", ym_k):
-                    hist[ym_k] = {
-                        "total_krw": int(m_tot) if m_tot > 0 else int(m_re + m_st + m_pn + m_cs),
-                        "re_krw": int(m_re), "stock_krw": int(m_st),
-                        "pension_krw": int(m_pn), "cash_krw": int(m_cs),
-                        "fx_rate": round(float(fx_rate), 2),
-                        "updated_at": f"수동 입력 ({datetime.now().strftime('%Y-%m-%d')})",
-                        "locked": (ym_k < now_ym),
-                    }
-                    st.success(f"{ym_k} 기록 저장 완료 ({persist_portfolio_state(data)})")
-                    st.rerun()
-                else:
-                    st.error("연월 형식은 `2026-11`처럼 입력해 주세요.")
+    # 월별 상세 표
+    st.markdown("#### 3) 월별 스냅샷 상세 내역")
+    rows = []
+    for m in reversed(yms):
+        r = hist[m]
+        val = int(r.get("total_krw", 0))
+        is_cur = (m == now_ym)
+        status = "🔄 진행 중 (당월)" if is_cur else "🔒 말일 확정"
+        rows.append({
+            "연월": m,
+            "상태": status,
+            "총자산": f"{val/1e8:.2f}억 원",
+            "증권(주식)": f"{int(r.get('stock_krw', 0))/1e8:.2f}억",
+            "연금": f"{int(r.get('pension_krw', 0))/1e8:.2f}억",
+            "부동산": f"{int(r.get('re_krw', 0))/1e8:.2f}억",
+            "현금(CMA)": f"{int(r.get('cash_krw', 0))/1e4:,.0f}만",
+            "최종 갱신": r.get("updated_at", "-"),
+        })
+    st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
 
 
 def parse_krw_amount(raw_text: str, small_num_is_eok: bool = False) -> int:
@@ -1155,6 +1130,10 @@ if b2.button("☁️ 클라우드 새로고침", use_container_width=True):
 fx_rate = float(data["meta"].get("fx_usd_krw", 1325.955))
 calc = calculate_portfolio(data, fx_rate)
 
+# ✅ 현재 달(2026-12) 자동 초기화 & 해가 바뀌면 지난 달 자동 고정
+if update_monthly_snapshot(data, calc, fx_rate):
+    st.session_state["portfolio_data"] = data
+
 # ✅ 상단 KPI: 전체 자산(증권+연금+부동산+현금), 증권, 연금, 부동산/현금, 환율
 k1, k2, k3, k4, k5 = st.columns(5)
 k1.metric("전체 자산 합계", f"{calc['total_asset_krw']/1e8:.2f}억 원", f"{calc['total_asset_krw']:,}원")
@@ -1173,7 +1152,7 @@ with st.expander("🏆 시장 대비 수익률 비교 (버튼 클릭 시 조회)
         fmt_a = lambda p, b: f"{p-b:+.2f}%p" if (p is not None and b is not None) else "-"
         st.dataframe(pd.DataFrame([{"비교 기간": lbl, "내 주식": fmt_r(bench["port_rets"].get(k)), "S&P 500": fmt_r(bench["sp500_rets"].get(k)), "vs S&P": fmt_a(bench["port_rets"].get(k), bench["sp500_rets"].get(k)), "KOSPI": fmt_r(bench["kospi_rets"].get(k)), "vs KOSPI": fmt_a(bench["port_rets"].get(k), bench["kospi_rets"].get(k))} for lbl, k in (("1개월", "1M"), ("3개월", "3M"), ("YTD", "YTD"), ("1년", "1Y"))]), use_container_width=True, hide_index=True)
 
-# ================= 8개 핵심 탭 (월별 자산 추이 탭 추가) =================
+# ================= 8개 핵심 탭 (월별 자산 추이 탭 포함) =================
 tab_dash, tab_history, tab_div, tab_us_tax, tab_retire, tab_manage, tab_pension, tab_re_cash = st.tabs([
     "📈 리포트 & 차트",
     "📅 월별 자산 추이",
